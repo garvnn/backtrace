@@ -31,7 +31,7 @@ try:
 except ImportError:  # pragma: no cover - alpaca-py is a hard dependency
     GetCalendarRequest = None
 
-from alpaca_retry import with_retry
+from live.alpaca_retry import with_retry
 
 #: Returned when the calendar cannot be read at all.
 UNKNOWN = "unknown"

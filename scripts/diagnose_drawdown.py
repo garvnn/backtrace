@@ -16,8 +16,8 @@ read while an order was mid-fill, or a broker-side glitch - not a strategy
 result. A decline over many rows is real.
 
 Usage:
-    python scripts/diagnose_drawdown.py --url https://your-api.up.railway.app
-    python scripts/diagnose_drawdown.py --db live/trading.db
+    python -m scripts.diagnose_drawdown --url https://your-api.up.railway.app
+    python -m scripts.diagnose_drawdown --db live/trading.db
 
 Reads /portfolio-history, which is not downsampled, rather than the equity
 curves the dashboard endpoints return - a 400-point downsample of 1,144
@@ -28,16 +28,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import urllib.request
 from collections import OrderedDict
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-sys.path.insert(0, os.path.join(ROOT, "live"))
 
-from snapshot_health import clean_series
+from live.snapshot_health import clean_series
 
 
 def load_from_url(base_url: str) -> list[dict]:

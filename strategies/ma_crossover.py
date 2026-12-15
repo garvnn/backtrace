@@ -16,12 +16,9 @@ written before this rename - see strategies/naming.py, which is now the only
 place that mapping lives.
 """
 
-import os
-import sys
 
 import pandas as pd
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from strategies.base import Strategy
 
@@ -49,19 +46,3 @@ class MACrossoverStrategy(Strategy):
         signals[short_ma > long_ma] = 1
 
         return signals
-
-
-if __name__ == "__main__":
-    from data.loader import load_data
-
-    print("Testing MA crossover strategy...")
-    data = load_data('AAPL', '2020-01-01', '2024-12-31')
-
-    strategy = MACrossoverStrategy()
-    signals = strategy.generate_signals(data)
-
-    print(f"\nTotal signals: {len(signals)}")
-    print(f"Long signals: {(signals == 1).sum()}")
-    print(f"Flat signals: {(signals == 0).sum()}")
-    print(f"\nFirst 10 signals:")
-    print(signals.head(10))

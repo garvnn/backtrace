@@ -5,16 +5,11 @@ and composite robustness score. Uses existing BacktestEngine and benchmark metri
 
 from __future__ import annotations
 
-import os
-import sys
 from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
 
-_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, _ROOT)
-sys.path.insert(0, os.path.join(_ROOT, "live"))
 
 from analytics.benchmark import (
     daily_returns_from_equity,

@@ -2,9 +2,6 @@
 Performance metrics calculations.
 """
 
-import sys
-import os
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import numpy as np
 import pandas as pd
@@ -60,27 +57,3 @@ def calculate_metrics(results):
         'avg_return_per_trade': avg_return_per_trade,
         'daily_returns': daily_returns_list,
     }
-
-
-if __name__ == "__main__":
-    from data.loader import load_data
-    from engine.backtest_engine import BacktestEngine
-    from strategies.ma_crossover import MACrossoverStrategy
-    
-    print("Testing metrics...")
-    
-    data = load_data('AAPL', '2020-01-01', '2024-12-31')
-    engine = BacktestEngine()
-    strategy = MACrossoverStrategy()
-    
-    results = engine.run(data, strategy)
-    metrics = calculate_metrics(results)
-    
-    print("\n" + "="*50)
-    print("PERFORMANCE METRICS")
-    print("="*50)
-    print(f"Total Return:    {metrics['total_return']:>8.2%}")
-    print(f"Sharpe Ratio:    {metrics['sharpe_ratio']:>8.2f}")
-    print(f"Max Drawdown:    {metrics['max_drawdown']:>8.2%}")
-    print(f"Number of Trades: {metrics['num_trades']:>7}")
-    print("="*50)

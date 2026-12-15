@@ -1,11 +1,10 @@
 """
 Pair selection tool for statistical arbitrage.
 Finds cointegrated stock pairs from a fixed universe using yfinance and statsmodels.
-Run from project root: python live/pairs_finder.py
+Run from the project root: python -m live.pairs_finder
 """
 
 import os
-import sys
 import json
 import numpy as np
 import pandas as pd
@@ -15,9 +14,6 @@ from statsmodels.tsa.stattools import coint
 from data.symbols import to_alpaca, to_yahoo
 
 # Allow running from project root or live/
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, PROJECT_ROOT)
 
 # Fixed universe: tech + beverage (liquid names likely to have cointegrated pairs)
 UNIVERSE = [

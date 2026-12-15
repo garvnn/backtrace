@@ -5,14 +5,12 @@ Backtest vs live divergence: align equity curves, compare metrics, simple attrib
 from __future__ import annotations
 
 import os
-import sys
 from datetime import datetime, timedelta
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from analytics.benchmark import metrics_from_equity_series
 from engine.backtest_engine import BacktestEngine

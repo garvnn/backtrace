@@ -65,9 +65,3 @@ def to_alpaca(symbol: str) -> str:
     if sym in _ALPACA_OVERRIDES:
         return _ALPACA_OVERRIDES[sym]
     return sym.replace("-", ".")
-
-
-if __name__ == "__main__":
-    for s in ("AAPL", "BRK.B", "BF.B", "brk.b"):
-        y = to_yahoo(s)
-        print(f"{s:8s} -> yahoo {y:8s} -> back {to_alpaca(y)}")

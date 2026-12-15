@@ -2,12 +2,8 @@
 FastAPI backend for live trading dashboard.
 """
 
-import sys
 import os
 LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(LIVE_DIR)
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, LIVE_DIR)
 
 import logging
 from typing import Optional
@@ -15,10 +11,10 @@ from typing import Optional
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from database import Database
+from live.database import Database
 
 logger = logging.getLogger(__name__)
-from pairs_config import get_available_pairs, get_pair_details, is_valid_pair, validated_pairs
+from live.pairs_config import get_available_pairs, get_pair_details, is_valid_pair, validated_pairs
 import json
 from datetime import datetime, timezone, timedelta, date
 import pandas as pd
@@ -368,13 +364,8 @@ def get_daily_bars(ticker: str, time_range: str = "1Y"):
     start_date, end_inclusive = _time_range_to_dates(time_range)
     # yfinance `end` is exclusive
     end_exclusive = (date.fromisoformat(end_inclusive) + timedelta(days=1)).isoformat()
-    old_cwd = os.getcwd()
-    try:
-        os.chdir(PROJECT_ROOT)
-        from data.loader import load_data
-        df = load_data(sym, start_date, end_exclusive)
-    finally:
-        os.chdir(old_cwd)
+    from data.loader import load_data
+    df = load_data(sym, start_date, end_exclusive)
     if df is None or len(df) == 0:
         return {"ticker": sym, "bars": []}
     colmap = {str(c).lower(): c for c in df.columns}
@@ -428,7 +419,7 @@ def get_daily_bars(ticker: str, time_range: str = "1Y"):
 from trading_constants import INITIAL_CAPITAL
 from engine.fingerprint import backtest_fingerprint
 from strategies.naming import canonical as strategy_canonical, storage_aliases
-from snapshot_health import clean_series
+from live.snapshot_health import clean_series
 
 
 def _compute_spy_benchmark(start_date: str, end_date: str, initial_capital: float):
@@ -436,9 +427,7 @@ def _compute_spy_benchmark(start_date: str, end_date: str, initial_capital: floa
     SPY buy-and-hold over [start_date, end_date] with same initial capital as the strategy backtest.
     Returns a JSON-serializable dict or None if data unavailable.
     """
-    old = os.getcwd()
     try:
-        os.chdir(PROJECT_ROOT)
         from data.loader import load_data
         from analytics.benchmark import equity_series_to_curve_list, metrics_from_equity_series
 
@@ -461,8 +450,6 @@ def _compute_spy_benchmark(start_date: str, end_date: str, initial_capital: floa
     except Exception as e:
         logger.warning("SPY benchmark failed: %s", e)
         return None
-    finally:
-        os.chdir(old)
 
 
 def _benchmark_engine(initial_capital: float):
@@ -495,30 +482,25 @@ def _spy_payload_for_live_window(start_date: str, end_inclusive: str):
     end_inclusive is the last calendar day (inclusive); yfinance end is exclusive.
     """
     end_exclusive = (date.fromisoformat(end_inclusive) + timedelta(days=1)).isoformat()
-    old = os.getcwd()
-    try:
-        os.chdir(PROJECT_ROOT)
-        from data.loader import load_data
-        from analytics.benchmark import equity_series_to_curve_list, metrics_from_equity_series
+    from data.loader import load_data
+    from analytics.benchmark import equity_series_to_curve_list, metrics_from_equity_series
 
-        spy_df = load_data("SPY", start_date, end_exclusive)
-        if spy_df is None or len(spy_df) == 0:
-            return None
-        engine = _benchmark_engine(INITIAL_CAPITAL)
-        spy_results = engine.run_buyhold(spy_df)
-        spy_pv = spy_results["portfolio_values"]
-        sm = metrics_from_equity_series(spy_pv, INITIAL_CAPITAL)
-        spy_curve_full = equity_series_to_curve_list(spy_pv)
-        return {
-            "symbol": "SPY",
-            "total_return": sm["total_return"],
-            "sharpe_ratio": sm["sharpe_ratio"],
-            "max_drawdown": sm["max_drawdown"],
-            "daily_returns": sm["daily_returns"],
-            "equity_curve": _downsample_equity_curve(spy_curve_full),
-        }
-    finally:
-        os.chdir(old)
+    spy_df = load_data("SPY", start_date, end_exclusive)
+    if spy_df is None or len(spy_df) == 0:
+        return None
+    engine = _benchmark_engine(INITIAL_CAPITAL)
+    spy_results = engine.run_buyhold(spy_df)
+    spy_pv = spy_results["portfolio_values"]
+    sm = metrics_from_equity_series(spy_pv, INITIAL_CAPITAL)
+    spy_curve_full = equity_series_to_curve_list(spy_pv)
+    return {
+        "symbol": "SPY",
+        "total_return": sm["total_return"],
+        "sharpe_ratio": sm["sharpe_ratio"],
+        "max_drawdown": sm["max_drawdown"],
+        "daily_returns": sm["daily_returns"],
+        "equity_curve": _downsample_equity_curve(spy_curve_full),
+    }
 
 
 @app.get("/performance")
@@ -771,9 +753,7 @@ def run_backtest(req: BacktestRequest):
             )
         pair_ticker = f"{ticker}-{ticker_b}"
     response_enrichment = {}
-    old_cwd = os.getcwd()
     try:
-        os.chdir(PROJECT_ROOT)
         from data.loader import load_data
         from engine.backtest_engine import BacktestEngine
         from analytics.metrics import calculate_metrics
@@ -872,8 +852,6 @@ def run_backtest(req: BacktestRequest):
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-    finally:
-        os.chdir(old_cwd)
     saved = db.get_backtest_results(ticker=ticker, strategy=storage_aliases(strategy_name))
     result = dict(saved[0]) if saved else {}
     result["equity_curve"] = _downsample_equity_curve(result.get("equity_curve") or [])
@@ -1083,10 +1061,8 @@ def run_executor(req: RunExecutorRequest = None, _auth: bool = Depends(require_w
                 status_code=400,
                 detail=f"Invalid pair: {ticker_a}-{ticker_b}. Use preset pairs from the dropdown.",
             )
-    old_cwd = os.getcwd()
     try:
-        os.chdir(LIVE_DIR)
-        from executor import StrategyExecutor
+        from live.executor import StrategyExecutor
         strategy = _build_strategy(
             strategy_name, req.short_window, req.long_window, req.lookback_period,
             ticker_a=ticker_a, ticker_b=ticker_b, lookback=req.lookback,
@@ -1120,8 +1096,6 @@ def run_executor(req: RunExecutorRequest = None, _auth: bool = Depends(require_w
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-    finally:
-        os.chdir(old_cwd)
 
 
 if __name__ == "__main__":

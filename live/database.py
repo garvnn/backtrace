@@ -538,19 +538,3 @@ class Database:
                 "details": details,
             })
         return out
-
-
-if __name__ == "__main__":
-    # Test the database
-    db = Database()
-    
-    # Test logging a trade
-    db.log_trade('Momentum', 'AAPL', 'BUY', 10, 234.50, 'test123', 'filled')
-    
-    # Test logging portfolio snapshot
-    db.log_portfolio_snapshot('Momentum', 100000.0, 50000.0, {'AAPL': 10})
-    
-    # Get trades
-    trades = db.get_all_trades()
-    print(f"\nTrades in database: {len(trades)}")
-    print(trades[-1])

@@ -28,8 +28,6 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-sys.path.insert(0, os.path.join(ROOT, "live"))
 
 
 def main() -> int:
@@ -40,9 +38,6 @@ def main() -> int:
     parser.add_argument("--strategy", default="Momentum")
     parser.add_argument("--save", action="store_true", help="Persist to backtest_results")
     args = parser.parse_args()
-
-    # Run from the project root so data/cache resolves.
-    os.chdir(ROOT)
 
     from analytics.metrics import calculate_metrics
     from data.loader import load_data
@@ -93,7 +88,7 @@ def main() -> int:
     print("tested on the first 120 rows of it.")
 
     if args.save:
-        from database import Database
+        from live.database import Database
 
         db = Database(os.getenv("DB_PATH") or os.path.join(ROOT, "live", "trading.db"))
         row_id = db.save_backtest_results(
