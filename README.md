@@ -4,7 +4,7 @@ Compares backtested trading strategies against live paper trading execution to m
 
 ## Overview
 
-BackTrace runs the same strategy in two modes: **backtesting** on historical data (Yahoo) and **live paper trading** via Alpaca, then measures the gap between them. A dashboard and API support side-by-side comparison, Monte Carlo robustness testing, and automated daily execution across a ten-name universe.
+BackTrace runs the same strategy in two modes: **backtesting** on historical data (Yahoo) and **live paper trading** via Alpaca, then measures the gap between them. A dashboard and API support side-by-side comparison and automated daily execution across a ten-name universe.
 
 The two vendors are deliberate. Backtesting on Yahoo and trading on Alpaca is what makes the vendor component of the backtest/live gap measurable at all — `analytics/divergence.py` pulls Alpaca bars specifically to quantify it against Yahoo's. The cost is a symbol-mapping layer (`data/symbols.py`), since the two disagree on how to spell a class share.
 
@@ -12,23 +12,18 @@ The two vendors are deliberate. Backtesting on Yahoo and trading on Alpaca is wh
 
 **Features:**
 - Monte Carlo simulation on backtest equity curves
-- Multi-strategy and multi-ticker support
+- Two contrasting strategies: single-name trend (Momentum) and pairs (Stat Arb)
 - Automated daily execution at market close (4:30 PM ET)
 - Backtest vs live performance comparison in one interface
 - Execution decision logs (trade + no-trade reasons with diagnostics)
 
 ## Strategies Implemented
 
-1. **Momentum** — 6-month lookback: long when 6-month return is positive, otherwise flat/cash.
-2. **MA Crossover** — 50/200-day moving average crossover: long when 50-day MA is above 200-day MA.
-3. **Statistical Arbitrage** — Pairs trading on configured equity pairs (e.g. AAPL/MSFT, GOOGL/META) using spread mean reversion. Backtest only.
+1. **Momentum** — 6-month lookback: long when 6-month return is positive, otherwise flat/cash. Runs live.
+2. **Statistical Arbitrage** — Pairs trading on configured equity pairs (e.g. AAPL/MSFT, GOOGL/META) using spread mean reversion. Backtest only.
 
-Only Momentum runs live. The other two are available to backtest.
-
-Note on naming: the MA Crossover strategy is trend-following (long while the fast MA is above
-the slow one), not mean-reverting. It previously lived in `mean_reversion.py` as
-`MeanReversionStrategy`, which is why backtest rows saved before the rename are keyed
-`MeanReversion`; `strategies/naming.py` maps the spellings in one place.
+An earlier MA Crossover strategy was retired. It never traded live; historical rows that carry
+its name (or its older key, `MeanReversion`) still resolve through `strategies/naming.py`.
 
 ## Results
 
@@ -70,7 +65,7 @@ which prints both, names the excluded row, and does not delete it.
 ### The divergence figure
 
 **Not yet reported.** The attribution machinery exists (`analytics/divergence.py`, with
-confidence intervals from the block bootstrap in `analytics/robustness.py`), and the live equity
+bootstrap confidence intervals from `analytics/bootstrap.py`), and the live equity
 curve above is trustworthy — it is Alpaca's own account value, so it reflects whatever actually
 filled. What is missing is *per-trade* attribution: all 45 orders were recorded at submission
 and never polled again, so the trades table holds decision-time reference prices, not fills.
@@ -117,8 +112,8 @@ Fixed gaps, and how each was diagnosed, are in the git history.
 
 - **Backend:** FastAPI, SQLite (positions and run history), Alpaca API for paper orders and market data.
 - **Frontend:** React, Recharts for equity curves and comparison charts.
-- **Automation:** APScheduler triggers a daily job at 4:30 PM ET (after US market close); the job runs Momentum on the top 10 SPY tickers, then places DAY market orders that queue to the next open. Stat Arb and MA Crossover are backtest-only — the scheduler does not run them live.
-- **Features:** Monte Carlo simulation (API endpoint), multi-ticker and multi-strategy runs, backtest engine with configurable transaction costs.
+- **Automation:** APScheduler triggers a daily job at 4:30 PM ET (after US market close); the job runs Momentum on the top 10 SPY tickers, then places DAY market orders that queue to the next open. Stat Arb is backtest-only — the scheduler does not run it live.
+- **Features:** Monte Carlo simulation (API endpoint), multi-ticker runs, backtest engine with configurable transaction costs.
 
 ## Project Structure
 
@@ -157,7 +152,7 @@ cd frontend && npm install && cd ..
 
 1. **Backtest only (no live trading):**
    ```bash
-   python -m scripts.long_history_backtest --ticker AAPL --strategy Momentum --start 2015-01-01
+   python -m scripts.long_history_backtest --ticker AAPL --start 2015-01-01
    ```
    Run Python entry points from the project root as modules (`python -m ...`) so the packages resolve.
 

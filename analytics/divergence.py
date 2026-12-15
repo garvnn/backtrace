@@ -14,6 +14,7 @@ import pandas as pd
 
 from analytics.benchmark import metrics_from_equity_series
 from engine.backtest_engine import BacktestEngine
+from strategies.registry import build_strategy
 from trading_constants import DEFAULT_COMMISSION, INITIAL_CAPITAL
 
 
@@ -183,36 +184,6 @@ def compare_metrics(bt_series: pd.Series, live_series: pd.Series, initial_capita
     return bt_out, live_out, delta
 
 
-def build_strategy_for_divergence(
-    strategy_name: str,
-    short_window: int = 50,
-    long_window: int = 200,
-    lookback_period: int = 120,
-    ticker_a: str | None = None,
-    ticker_b: str | None = None,
-    lookback: int = 60,
-    entry_threshold: float = 2.0,
-    exit_threshold: float = 0.5,
-):
-    """Mirror live/api._build_strategy without importing api (avoid circular imports)."""
-    from strategies.ma_crossover import MACrossoverStrategy
-    from strategies.momentum import MomentumStrategy
-    from strategies.naming import MA_CROSSOVER, STAT_ARB, canonical
-    from strategies.stat_arb import StatArbStrategy
-
-    if canonical(strategy_name) == STAT_ARB and ticker_a and ticker_b:
-        return StatArbStrategy(
-            ticker_a=ticker_a,
-            ticker_b=ticker_b,
-            lookback=lookback,
-            entry_threshold=entry_threshold,
-            exit_threshold=exit_threshold,
-        )
-    if canonical(strategy_name) == MA_CROSSOVER:
-        return MACrossoverStrategy(short_window=short_window, long_window=long_window)
-    return MomentumStrategy(lookback_period=lookback_period)
-
-
 def _run_same_bar_close_fill(data: pd.DataFrame, strategy, engine_params: dict) -> float:
     """
     Legacy-style simulation: signal at bar i uses Close[i]; fill at Close[i] same bar.
@@ -252,8 +223,6 @@ def estimate_execution_timing_impact(
     end_date: str,
     strategy_name: str,
     *,
-    short_window: int = 50,
-    long_window: int = 200,
     lookback_period: int = 120,
 ) -> dict[str, Any]:
     """Compare same-bar close fills vs T+1 open fills (single-name strategies only)."""
@@ -269,10 +238,8 @@ def estimate_execution_timing_impact(
     if data is None or data.empty or len(data) < 3:
         return {"estimated_return_delta": None, "skipped": True, "reason": "no_ohlc_data"}
 
-    strategy = build_strategy_for_divergence(
+    strategy = build_strategy(
         strategy_name,
-        short_window=short_window,
-        long_window=long_window,
         lookback_period=lookback_period,
     )
     engine = BacktestEngine()
@@ -301,8 +268,6 @@ def estimate_transaction_cost_impact(
     end_date: str,
     strategy_name: str,
     *,
-    short_window: int = 50,
-    long_window: int = 200,
     lookback_period: int = 120,
 ) -> dict[str, Any]:
     """Return difference total_return(commission=0) - total_return(default commission)."""
@@ -315,10 +280,8 @@ def estimate_transaction_cost_impact(
     if data is None or data.empty:
         return {"estimated_return_delta": None, "skipped": True, "reason": "no_ohlc_data"}
 
-    strategy = build_strategy_for_divergence(
+    strategy = build_strategy(
         strategy_name,
-        short_window=short_window,
-        long_window=long_window,
         lookback_period=lookback_period,
     )
     z = BacktestEngine(commission=0.0).run(data, strategy)["total_return"]
@@ -473,16 +436,14 @@ def build_full_report(
     start_date: str | None = None,
     end_date: str | None = None,
     forward_fill_live: bool = False,
-    short_window: int = 50,
-    long_window: int = 200,
     lookback_period: int = 120,
     stat_lookback: int = 60,
     entry_threshold: float = 2.0,
     exit_threshold: float = 0.5,
-    include_robustness: bool = True,
+    include_bootstrap: bool = True,
     n_bootstrap: int = 1000,
 ) -> dict[str, Any]:
-    """Assemble comparison, attribution, rolling, optional robustness suite, warnings."""
+    """Assemble comparison, attribution, rolling gaps, optional bootstrap CIs, warnings."""
     warnings = [
         "Live portfolio_value snapshots are account-level; multi-ticker runs mix P&L vs single-name backtests.",
     ]
@@ -509,8 +470,6 @@ def build_full_report(
         str(bt_start),
         str(bt_end),
         strat,
-        short_window=short_window,
-        long_window=long_window,
         lookback_period=lookback_period,
     )
     costs = estimate_transaction_cost_impact(
@@ -518,8 +477,6 @@ def build_full_report(
         str(bt_start),
         str(bt_end),
         strat,
-        short_window=short_window,
-        long_window=long_window,
         lookback_period=lookback_period,
     )
     data_impact = estimate_data_source_impact(
@@ -530,33 +487,14 @@ def build_full_report(
 
     rolling = rolling_performance_gaps(bt_a, live_a, windows=(7, 14), top_n=5)
 
-    robustness: dict[str, Any] = {"skipped": True, "reason": "disabled"}
-    if include_robustness and bt_start and bt_end:
-        try:
-            from analytics.robustness import run_robustness_suite
+    bootstrap: dict[str, Any] = {"skipped": True, "reason": "disabled"}
+    if include_bootstrap:
+        if bt_series is not None and not bt_series.empty and len(bt_series) >= 10:
+            from analytics.bootstrap import bootstrap_confidence_intervals
 
-            sym_ticker = ticker if strat == "Stat Arb" else (ticker.split("-")[0] if ticker else "")
-            eq_for_boot = (
-                bt_series
-                if bt_series is not None and not bt_series.empty and len(bt_series) >= 10
-                else None
-            )
-            robustness = run_robustness_suite(
-                sym_ticker,
-                str(bt_start),
-                str(bt_end),
-                strat,
-                equity_series=eq_for_boot,
-                short_window=short_window,
-                long_window=long_window,
-                lookback_period=lookback_period,
-                stat_lookback=stat_lookback,
-                entry_threshold=entry_threshold,
-                exit_threshold=exit_threshold,
-                n_bootstrap=n_bootstrap,
-            )
-        except Exception as e:
-            robustness = {"skipped": True, "reason": str(e)}
+            bootstrap = bootstrap_confidence_intervals(bt_series, n_samples=n_bootstrap)
+        else:
+            bootstrap = {"skipped": True, "reason": "backtest equity series too short"}
 
     return {
         "backtest": bt_m,
@@ -568,7 +506,7 @@ def build_full_report(
             "data_source_impact": data_impact,
             "rolling": rolling,
         },
-        "robustness": robustness,
+        "bootstrap": bootstrap,
         "warnings": warnings,
         "window": align_meta,
     }

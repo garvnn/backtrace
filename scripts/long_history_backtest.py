@@ -13,9 +13,10 @@ count so the sample size can be stated honestly, and saves the result with a
 code fingerprint so it is comparable to future runs.
 
 Usage:
-    python3 scripts/long_history_backtest.py
-    python3 scripts/long_history_backtest.py --ticker SPY --start 1993-01-29
-    python3 scripts/long_history_backtest.py --strategy "MA Crossover" --save
+    python -m scripts.long_history_backtest
+    python -m scripts.long_history_backtest --ticker SPY --start 1993-01-29 --save
+
+Momentum only: Stat Arb needs two legs and runs through the API's /backtest.
 
 Note on start dates: AAPL trades from 1980-12-12, SPY from 1993-01-29. Asking
 for earlier just returns less data, it does not fail.
@@ -35,7 +36,6 @@ def main() -> int:
     parser.add_argument("--ticker", default="AAPL")
     parser.add_argument("--start", default="1980-01-01")
     parser.add_argument("--end", default="2024-12-31")
-    parser.add_argument("--strategy", default="Momentum")
     parser.add_argument("--save", action="store_true", help="Persist to backtest_results")
     args = parser.parse_args()
 
@@ -43,14 +43,11 @@ def main() -> int:
     from data.loader import load_data
     from engine.backtest_engine import BacktestEngine
     from engine.fingerprint import backtest_fingerprint
-    from strategies.ma_crossover import MACrossoverStrategy
     from strategies.momentum import MomentumStrategy
-    from strategies.naming import MA_CROSSOVER, canonical
+    from strategies.naming import MOMENTUM
 
-    name = canonical(args.strategy)
-    strategy = (
-        MACrossoverStrategy() if name == MA_CROSSOVER else MomentumStrategy()
-    )
+    name = MOMENTUM
+    strategy = MomentumStrategy()
 
     print(f"Loading {args.ticker} {args.start} -> {args.end} ...")
     data = load_data(args.ticker, args.start, args.end)
@@ -99,8 +96,6 @@ def main() -> int:
             params={
                 "strategy": name,
                 "lookback_period": getattr(strategy, "lookback_period", None),
-                "short_window": getattr(strategy, "short_window", None),
-                "long_window": getattr(strategy, "long_window", None),
                 "trading_days": n_days,
             },
             code_fingerprint=backtest_fingerprint(),

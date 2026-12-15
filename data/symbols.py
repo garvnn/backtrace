@@ -13,8 +13,8 @@ Class shares are the case that bites. Berkshire Hathaway class B is:
     BRK-B   Yahoo Finance
 
 live/scheduler.py trades the universe in Alpaca's spelling, so live trades and
-execution logs are keyed "BRK.B". Every backtest, divergence report and
-/daily-bars call for that ticker went to yfinance with the dot intact, which is
+execution logs are keyed "BRK.B". Every backtest and divergence report
+for that ticker went to yfinance with the dot intact, which is
 not a symbol Yahoo knows - it returns an empty frame rather than raising, so
 the failure surfaced as "no data for this ticker", not as a bug. One name in
 the ten-ticker universe silently had no backtest to compare against.

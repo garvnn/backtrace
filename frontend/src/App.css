@@ -307,66 +307,13 @@ header p {
   margin-bottom: 22px;
 }
 
-.chart-mode-toggle {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 2px;
-  background: var(--surface-0);
-  border: 1px solid var(--border);
-}
 
-.chart-mode-btn {
-  padding: 6px 12px;
-  font-size: 0.8rem;
-  font-weight: 500;
-  border: none;
-  border-radius: 1px;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: color 0.12s, background 0.12s;
-}
 
-.chart-mode-btn:hover {
-  color: var(--text-primary);
-}
 
-.chart-mode-btn.active {
-  color: var(--text-primary);
-  background: var(--surface-2);
-  box-shadow: inset 0 0 0 1px var(--border-strong);
-}
 
-.candle-ticker-field {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  margin-top: var(--space-1);
-}
 
-.candle-ticker-field label {
-  font-size: 0.75rem;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
 
-.candle-ticker-input {
-  font-family: var(--font-mono);
-  width: 5.5rem;
-  padding: 0.35rem 0.5rem;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: rgba(0, 0, 0, 0.25);
-  color: var(--text-primary);
-  font-size: 0.85rem;
-  text-transform: uppercase;
-}
 
-.candle-ticker-input:focus {
-  outline: none;
-  border-color: var(--accent-muted);
-}
 
 .chart-error {
   color: var(--negative);

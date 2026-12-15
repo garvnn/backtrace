@@ -18,7 +18,6 @@ import numpy as np
 import pandas as pd
 
 from strategies.momentum import MomentumStrategy
-from strategies.ma_crossover import MACrossoverStrategy
 from strategies.stat_arb import StatArbStrategy
 
 from live.database import Database
@@ -91,7 +90,7 @@ class StrategyExecutor:
                  sizing=None):
         self.strategy = strategy
         self.ticker = ticker
-        self.params = params  # optional dict e.g. short_window, long_window, lookback_period for logging
+        self.params = params  # optional dict of strategy parameters, for logging
         self.session_budget = session_budget  # optional SessionBudget shared across a batch run
         # The same policy BacktestEngine sizes with, so a given (capital,
         # price) pair produces the same share count on both sides. Overridable
@@ -791,7 +790,7 @@ class StrategyExecutor:
         print("="*60)
 
     def _run_single(self):
-        """Single-ticker flow (Momentum / MA Crossover)."""
+        """Single-ticker flow (Momentum)."""
         print(f"Running {self.strategy.name} on {self.ticker}")
         print(f"Time: {datetime.now()}")
         print("="*60)
