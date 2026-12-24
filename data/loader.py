@@ -4,15 +4,13 @@ Downloads stock data from Yahoo Finance and caches it locally.
 """
 
 import os
-import sys
 import pandas as pd
 import yfinance as yf
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from data.symbols import to_yahoo
 
-CACHE_DIR = 'data/cache'
+CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
 
 def load_data(ticker, start_date, end_date):
     """
@@ -55,19 +53,3 @@ def load_data(ticker, start_date, end_date):
         print(f"Saved to cache: {cache_file}")
     
     return df
-
-
-if __name__ == "__main__":
-    # Test the loader
-    print("Testing data loader...")
-    test_data = load_data('AAPL', '2020-01-01', '2024-12-31')
-    
-    print(f"\nLoaded {len(test_data)} days of data")
-    print("\nFirst 5 rows:")
-    print(test_data.head())
-    
-    print("\nLast 5 rows:")
-    print(test_data.tail())
-    
-    print("\nData columns:")
-    print(test_data.columns.tolist())

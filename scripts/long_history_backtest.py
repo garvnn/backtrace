@@ -13,9 +13,10 @@ count so the sample size can be stated honestly, and saves the result with a
 code fingerprint so it is comparable to future runs.
 
 Usage:
-    python3 scripts/long_history_backtest.py
-    python3 scripts/long_history_backtest.py --ticker SPY --start 1993-01-29
-    python3 scripts/long_history_backtest.py --strategy "MA Crossover" --save
+    python -m scripts.long_history_backtest
+    python -m scripts.long_history_backtest --ticker SPY --start 1993-01-29 --save
+
+Momentum only: Stat Arb needs two legs and runs through the API's /backtest.
 
 Note on start dates: AAPL trades from 1980-12-12, SPY from 1993-01-29. Asking
 for earlier just returns less data, it does not fail.
@@ -28,8 +29,6 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-sys.path.insert(0, os.path.join(ROOT, "live"))
 
 
 def main() -> int:
@@ -37,25 +36,18 @@ def main() -> int:
     parser.add_argument("--ticker", default="AAPL")
     parser.add_argument("--start", default="1980-01-01")
     parser.add_argument("--end", default="2024-12-31")
-    parser.add_argument("--strategy", default="Momentum")
     parser.add_argument("--save", action="store_true", help="Persist to backtest_results")
     args = parser.parse_args()
-
-    # Run from the project root so data/cache resolves.
-    os.chdir(ROOT)
 
     from analytics.metrics import calculate_metrics
     from data.loader import load_data
     from engine.backtest_engine import BacktestEngine
     from engine.fingerprint import backtest_fingerprint
-    from strategies.ma_crossover import MACrossoverStrategy
     from strategies.momentum import MomentumStrategy
-    from strategies.naming import MA_CROSSOVER, canonical
+    from strategies.naming import MOMENTUM
 
-    name = canonical(args.strategy)
-    strategy = (
-        MACrossoverStrategy() if name == MA_CROSSOVER else MomentumStrategy()
-    )
+    name = MOMENTUM
+    strategy = MomentumStrategy()
 
     print(f"Loading {args.ticker} {args.start} -> {args.end} ...")
     data = load_data(args.ticker, args.start, args.end)
@@ -93,7 +85,7 @@ def main() -> int:
     print("tested on the first 120 rows of it.")
 
     if args.save:
-        from database import Database
+        from live.database import Database
 
         db = Database(os.getenv("DB_PATH") or os.path.join(ROOT, "live", "trading.db"))
         row_id = db.save_backtest_results(
@@ -104,8 +96,6 @@ def main() -> int:
             params={
                 "strategy": name,
                 "lookback_period": getattr(strategy, "lookback_period", None),
-                "short_window": getattr(strategy, "short_window", None),
-                "long_window": getattr(strategy, "long_window", None),
                 "trading_days": n_days,
             },
             code_fingerprint=backtest_fingerprint(),

@@ -3,10 +3,7 @@ Core backtesting engine.
 Signal at end of bar T uses data through Close[T]; fills at Open[T+1].
 Sizing matches live: capped notional, buying-power fraction, integer shares.
 """
-import sys
-import os
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import numpy as np
 import pandas as pd
@@ -268,26 +265,3 @@ class BacktestEngine:
             "trades": trades,
             "trade_returns": trade_returns,
         }
-
-
-if __name__ == "__main__":
-    from data.loader import load_data
-
-    print("Testing backtest engine...")
-    data = load_data("AAPL", "2020-01-01", "2024-12-31")
-
-    engine = BacktestEngine(initial_capital=INITIAL_CAPITAL)
-    results = engine.run_buyhold(data)
-
-    print(f"\nInitial Capital: ${engine.initial_capital:,.2f}")
-    print(f"Final Value: ${float(results['portfolio_values'].iloc[-1]):,.2f}")
-    print(f"Total Return: {results['total_return']:.2%}")
-
-    from strategies.ma_crossover import MACrossoverStrategy
-
-    strategy = MACrossoverStrategy()
-    results_strategy = engine.run(data, strategy)
-
-    print(f"\n--- Strategy Results ---")
-    print(f"Total Return: {results_strategy['total_return']:.2%}")
-    print(f"Number of Trades: {results_strategy['trades']}")

@@ -10,10 +10,6 @@ import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
 
-LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(LIVE_DIR)
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, LIVE_DIR)
 
 # Top 10 SPY tickers (must match scheduler)
 TOP_10_SPY = [
@@ -72,15 +68,15 @@ def run_executor_test_for_ticker(ticker, mock_trade=True, use_real_data=True):
     Returns dict with keys: ticker, data_ok, signal_ok, executed_mock, error.
     """
     from strategies.momentum import MomentumStrategy
-    from executor import StrategyExecutor
+    from live.executor import StrategyExecutor
     import pandas as pd
 
     result = {"ticker": ticker, "data_ok": False, "signal_ok": False, "executed_mock": False, "error": None}
     db_path = tempfile.mktemp(suffix=".db", prefix="exec_test_")
     try:
         with patch.dict(os.environ, {"ALPACA_API_KEY": "test-key", "ALPACA_SECRET_KEY": "test-secret"}, clear=False):
-            with patch("executor.TradingClient", return_value=_mock_trading_client()):
-                with patch("executor.Database") as MockDB:
+            with patch("live.executor.TradingClient", return_value=_mock_trading_client()):
+                with patch("live.executor.Database") as MockDB:
                     mock_db_instance = MagicMock()
                     mock_db_instance.get_last_executed_signal.return_value = None
                     MockDB.return_value = mock_db_instance
@@ -91,10 +87,10 @@ def run_executor_test_for_ticker(ticker, mock_trade=True, use_real_data=True):
                         pass
                     strategy = MomentumStrategy()
                     # Constructor needs real DB for get_last_executed_signal; use temp DB
-                    from database import Database
+                    from live.database import Database
                     test_db = Database(db_path)
                     test_db.get_last_executed_signal = MagicMock(return_value=None)
-                    with patch("executor.Database", return_value=test_db):
+                    with patch("live.executor.Database", return_value=test_db):
                         executor = StrategyExecutor(strategy, ticker=ticker)
                     executor.trading_client = _mock_trading_client()
                     executor.db = test_db
@@ -136,15 +132,14 @@ def run_all_tickers_mock_only():
     """
     import pandas as pd
     from strategies.momentum import MomentumStrategy
-    from strategies.ma_crossover import MACrossoverStrategy
 
     results = []
     for ticker in TOP_10_SPY:
         r = {"ticker": ticker, "data_ok": False, "signal_ok": False, "executed_mock": False, "error": None}
         try:
             with patch.dict(os.environ, {"ALPACA_API_KEY": "x", "ALPACA_SECRET_KEY": "y"}, clear=False):
-                with patch("executor.TradingClient", return_value=_mock_trading_client()):
-                    with patch("executor.StockHistoricalDataClient") as MockData:
+                with patch("live.executor.TradingClient", return_value=_mock_trading_client()):
+                    with patch("live.executor.StockHistoricalDataClient") as MockData:
                         mock_bars = MagicMock()
                         n = 100
                         idx = pd.DatetimeIndex(pd.date_range("2024-01-01", periods=n, freq="B"))
@@ -155,13 +150,13 @@ def run_all_tickers_mock_only():
                         }, index=idx)
                         mock_bars.df.index.name = "timestamp"
                         MockData.return_value.get_stock_bars.return_value = mock_bars
-                        from executor import StrategyExecutor
-                        from database import Database
+                        from live.executor import StrategyExecutor
+                        from live.database import Database
                         fd, db_path = tempfile.mkstemp(suffix=".db")
                         os.close(fd)
                         db = Database(db_path)
                         db.get_last_executed_signal = MagicMock(return_value=None)
-                        with patch("executor.Database", return_value=db):
+                        with patch("live.executor.Database", return_value=db):
                             ex = StrategyExecutor(MomentumStrategy(), ticker=ticker)
                         ex.trading_client = _mock_trading_client()
                         ex.db = db
@@ -187,16 +182,16 @@ def run_with_real_data_if_available():
     """
     if not os.getenv("ALPACA_API_KEY") or not os.getenv("ALPACA_SECRET_KEY"):
         return [{"ticker": "AAPL", "data_ok": False, "signal_ok": False, "executed_mock": False, "error": "No Alpaca keys; skipped real-data test"}]
-    from executor import StrategyExecutor
+    from live.executor import StrategyExecutor
     from strategies.momentum import MomentumStrategy
-    from database import Database
+    from live.database import Database
     import tempfile
     fd, db_path = tempfile.mkstemp(suffix=".db")
     os.close(fd)
     r = {"ticker": "AAPL", "data_ok": False, "signal_ok": False, "executed_mock": False, "error": None}
     try:
         db = Database(db_path)
-        with patch("executor.TradingClient", return_value=_mock_trading_client()):
+        with patch("live.executor.TradingClient", return_value=_mock_trading_client()):
             ex = StrategyExecutor(MomentumStrategy(), ticker="AAPL")
         ex.trading_client = _mock_trading_client()
         ex.db = db
@@ -221,12 +216,12 @@ def run_with_real_data_if_available():
 
 def test_error_handling_bad_ticker():
     """Test executor with invalid ticker (mocked empty data)."""
-    from executor import StrategyExecutor
+    from live.executor import StrategyExecutor
     from strategies.momentum import MomentumStrategy
     with patch.dict(os.environ, {"ALPACA_API_KEY": "x", "ALPACA_SECRET_KEY": "y"}, clear=False):
-        with patch("executor.TradingClient", return_value=_mock_trading_client()):
-            with patch("executor.StockHistoricalDataClient", return_value=_mock_data_client_empty()):
-                from database import Database
+        with patch("live.executor.TradingClient", return_value=_mock_trading_client()):
+            with patch("live.executor.StockHistoricalDataClient", return_value=_mock_data_client_empty()):
+                from live.database import Database
                 fd, db_path = tempfile.mkstemp(suffix=".db")
                 os.close(fd)
                 db = Database(db_path)
@@ -252,9 +247,9 @@ def test_session_budget_caps_cumulative_spend_across_tickers():
     ticker's buy must be sized down to whatever's left.
     """
     import pandas as pd
-    from executor import StrategyExecutor, SessionBudget
+    from live.executor import StrategyExecutor, SessionBudget
     from strategies.momentum import MomentumStrategy
-    from database import Database
+    from live.database import Database
     from trading_constants import MAX_DOLLAR_PER_STOCK
 
     data = pd.DataFrame(
@@ -275,10 +270,10 @@ def test_session_budget_caps_cumulative_spend_across_tickers():
         # tickers buy the full MAX_DOLLAR_PER_STOCK ($10k) each = $20k total.
         mock_client = _mock_trading_client()
         with patch.dict(os.environ, {"ALPACA_API_KEY": "x", "ALPACA_SECRET_KEY": "y"}, clear=False):
-            with patch("executor.TradingClient", return_value=mock_client):
+            with patch("live.executor.TradingClient", return_value=mock_client):
                 db = Database(db_path)
                 db.get_last_executed_signal = MagicMock(return_value=None)
-                with patch("executor.Database", return_value=db):
+                with patch("live.executor.Database", return_value=db):
                     ex_a = StrategyExecutor(MomentumStrategy(), ticker="AAA", session_budget=budget)
                     ex_b = StrategyExecutor(MomentumStrategy(), ticker="BBB", session_budget=budget)
 
@@ -358,8 +353,8 @@ def _position(symbol, qty, market_value):
 def _snapshot_executor(db_path, account_reads, position_reads):
     """Executor whose account/position reads are scripted per call."""
     from strategies.momentum import MomentumStrategy
-    from database import Database
-    from executor import StrategyExecutor
+    from live.database import Database
+    from live.executor import StrategyExecutor
 
     client = MagicMock()
     client.get_account.side_effect = list(account_reads)
@@ -368,8 +363,8 @@ def _snapshot_executor(db_path, account_reads, position_reads):
     db = Database(db_path)
     db.get_last_executed_signal = MagicMock(return_value=None)
     with patch.dict(os.environ, {"ALPACA_API_KEY": "x", "ALPACA_SECRET_KEY": "y"}, clear=False):
-        with patch("executor.TradingClient", return_value=client):
-            with patch("executor.Database", return_value=db):
+        with patch("live.executor.TradingClient", return_value=client):
+            with patch("live.executor.Database", return_value=db):
                 ex = StrategyExecutor(MomentumStrategy(), ticker="AAPL")
     ex.trading_client = client
     ex.db = db
@@ -382,7 +377,7 @@ def test_snapshot_refused_when_value_omits_positions():
     while six positions are held. Persisting that row put a 61% drawdown on a
     curve whose real return is +1.65%, so it must not be written.
     """
-    import snapshot_health
+    from live import snapshot_health
 
     held = [_position("AAPL", 10, 62_534.06)]
     fd, db_path = tempfile.mkstemp(suffix=".db")
@@ -395,7 +390,7 @@ def test_snapshot_refused_when_value_omits_positions():
             position_reads=[held, held],
         )
         with patch.object(snapshot_health, "SNAPSHOT_RETRY_DELAY_SECONDS", 0):
-            with patch("executor.SNAPSHOT_RETRY_DELAY_SECONDS", 0):
+            with patch("live.executor.SNAPSHOT_RETRY_DELAY_SECONDS", 0):
                 result = ex.log_portfolio_snapshot()
 
         assert result is None, "refusal must be signalled to the caller"
@@ -412,7 +407,7 @@ def test_snapshot_refused_when_value_omits_positions():
 
 def test_snapshot_retry_rescues_a_mid_mark_reading():
     """The defect is transient, so one re-read should recover the real state."""
-    import snapshot_health
+    from live import snapshot_health
 
     held = [_position("AAPL", 10, 62_534.06)]
     fd, db_path = tempfile.mkstemp(suffix=".db")
@@ -424,7 +419,7 @@ def test_snapshot_retry_rescues_a_mid_mark_reading():
             position_reads=[[], held],
         )
         with patch.object(snapshot_health, "SNAPSHOT_RETRY_DELAY_SECONDS", 0):
-            with patch("executor.SNAPSHOT_RETRY_DELAY_SECONDS", 0):
+            with patch("live.executor.SNAPSHOT_RETRY_DELAY_SECONDS", 0):
                 result = ex.log_portfolio_snapshot()
 
         assert result == "ok"
@@ -437,7 +432,7 @@ def test_snapshot_retry_rescues_a_mid_mark_reading():
 
 
 def test_healthy_snapshot_written_normally():
-    import snapshot_health
+    from live import snapshot_health
 
     held = [_position("AAPL", 10, 62_534.06)]
     fd, db_path = tempfile.mkstemp(suffix=".db")
@@ -469,14 +464,14 @@ def _asset(tradable=True, shortable=True, easy_to_borrow=True):
 
 def _pair_executor(db_path, client):
     from strategies.stat_arb import StatArbStrategy
-    from database import Database
-    from executor import StrategyExecutor
+    from live.database import Database
+    from live.executor import StrategyExecutor
 
     db = Database(db_path)
     db.get_last_executed_signal = MagicMock(return_value=None)
     with patch.dict(os.environ, {"ALPACA_API_KEY": "x", "ALPACA_SECRET_KEY": "y"}, clear=False):
-        with patch("executor.TradingClient", return_value=client):
-            with patch("executor.Database", return_value=db):
+        with patch("live.executor.TradingClient", return_value=client):
+            with patch("live.executor.Database", return_value=db):
                 ex = StrategyExecutor(
                     StatArbStrategy(ticker_a="MCD", ticker_b="YUM"), ticker="MCD"
                 )

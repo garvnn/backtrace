@@ -5,19 +5,13 @@ One-time script to reset the paper portfolio and local DB to $100k starting capi
 - Clears trades, portfolio_snapshots, and backtest_results tables.
 - Inserts initial portfolio snapshot: $100,000 cash, 0 positions.
 
-Run manually when needed: python live/reset_portfolio.py
+Run manually when needed, from the project root: python -m scripts.reset_portfolio
 (From project root. Or from live/: python reset_portfolio.py)
 """
 
 import os
-import sys
 
-LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
-if os.getcwd() != LIVE_DIR:
-    os.chdir(LIVE_DIR)
-PROJECT_ROOT = os.path.dirname(LIVE_DIR)
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, LIVE_DIR)
+LIVE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "live")
 
 from dotenv import load_dotenv
 load_dotenv(os.path.join(LIVE_DIR, ".env"))
@@ -69,7 +63,7 @@ def main():
     conn.close()
 
     # 3. Insert initial $100k snapshot via Database (single source for Dashboard + Portfolio)
-    from database import Database
+    from live.database import Database
     db = Database(db_path)
     db.log_portfolio_snapshot(
         strategy='Initial',

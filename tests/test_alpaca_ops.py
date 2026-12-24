@@ -6,26 +6,20 @@ would grep for": zero occurrences of retry, backoff, 429 handling, or
 get_calendar anywhere in the repo.
 """
 
-import os
-import sys
 from datetime import date
 from unittest.mock import MagicMock
 
 import pytest
 
-LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(LIVE_DIR)
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, LIVE_DIR)
 
-from alpaca_retry import (
+from live.alpaca_retry import (
     MAX_DELAY_SECONDS,
     backoff_delay,
     is_retryable,
     status_code_of,
     with_retry,
 )
-from market_calendar import UNKNOWN, describe_session, get_session, is_trading_day, next_trading_day
+from live.market_calendar import UNKNOWN, describe_session, get_session, is_trading_day, next_trading_day
 
 
 class FakeHTTPError(Exception):

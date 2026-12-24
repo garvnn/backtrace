@@ -37,7 +37,6 @@ FINGERPRINTED_FILES = (
     "engine/backtest_engine.py",
     "strategies/base.py",
     "strategies/momentum.py",
-    "strategies/ma_crossover.py",
     "strategies/naming.py",
     "data/symbols.py",
     "strategies/stat_arb.py",

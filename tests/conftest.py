@@ -3,16 +3,12 @@ Pytest configuration for BackTrace live invariant tests.
 """
 
 import os
-import sys
 
 import pytest
 
-LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(LIVE_DIR)
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, LIVE_DIR)
+LIVE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "live")
 
-from database import Database
+from live.database import Database
 
 PRODUCTION_DB = os.path.join(LIVE_DIR, "trading.db")
 

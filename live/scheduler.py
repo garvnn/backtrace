@@ -7,24 +7,17 @@ per-ticker strategy choice.
 Logs to scheduler.log and console. Errors for one ticker do not stop the rest.
 
 Usage:
-  From project root:  python live/scheduler.py
+  From project root:  python -m live.scheduler
   From live/:         python scheduler.py
-Keeps running until interrupted (Ctrl+C). For background: nohup python live/scheduler.py & or use screen/tmux.
+Keeps running until interrupted (Ctrl+C). For background: nohup python -m live.scheduler & or use screen/tmux.
 """
 
 import os
-import sys
 import logging
 import traceback
 from datetime import datetime, timedelta
 
-# Ensure we run from live/ so .env and trading.db are found
 LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
-if os.getcwd() != LIVE_DIR:
-    os.chdir(LIVE_DIR)
-PROJECT_ROOT = os.path.dirname(LIVE_DIR)
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, LIVE_DIR)
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -95,8 +88,8 @@ def run_daily_strategy():
     honestly beats advertising a choice that never happened.
     """
     from strategies.momentum import MomentumStrategy
-    from executor import StrategyExecutor
-    from market_calendar import UNKNOWN, describe_session
+    from live.executor import StrategyExecutor
+    from live.market_calendar import UNKNOWN, describe_session
     from trading.sizing import SessionBudget
     from trading_constants import CAPITAL_FRACTION
 
@@ -204,7 +197,7 @@ def run_daily_strategy():
 def run_test_job():
     """One-off test: run Momentum on AAPL to verify executor and logging."""
     from strategies.momentum import MomentumStrategy
-    from executor import StrategyExecutor
+    from live.executor import StrategyExecutor
 
     log = _get_logger()
     log.info("Test job started (Momentum on AAPL)")

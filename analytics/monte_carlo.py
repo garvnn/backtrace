@@ -5,9 +5,6 @@ Uses daily percentage returns from the equity curve and block-bootstrap resampli
 to simulate realistic paths (avoids iid resampling which can produce unrealistic tails).
 """
 
-import sys
-import os
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import numpy as np
 import pandas as pd
@@ -96,36 +93,3 @@ def run_monte_carlo(portfolio_values, num_simulations=10000, initial_capital=100
         "mean": float(np.mean(final_values)),
         "std": float(np.std(final_values)),
     }
-
-
-if __name__ == "__main__":
-    from data.loader import load_data
-    from engine.backtest_engine import BacktestEngine
-    from strategies.momentum import MomentumStrategy
-
-    data = load_data("AAPL", "2020-01-01", "2024-12-31")
-    if data is None or len(data) == 0:
-        print("No data loaded. Exiting.")
-        sys.exit(1)
-
-    engine = BacktestEngine()
-    strategy = MomentumStrategy()
-    results = engine.run(data, strategy)
-
-    mc_results = run_monte_carlo(results["portfolio_values"])
-
-    if "error" in mc_results:
-        print("Monte Carlo error:", mc_results["error"])
-        sys.exit(1)
-
-    print("\n" + "=" * 50)
-    print("MONTE CARLO SIMULATION RESULTS")
-    print("=" * 50)
-    print("Number of simulations: 10,000")
-    print(f"\n5th percentile:  ${mc_results['percentiles'][5]:,.2f}")
-    print(f"50th percentile: ${mc_results['percentiles'][50]:,.2f}")
-    print(f"95th percentile: ${mc_results['percentiles'][95]:,.2f}")
-    print(f"\nProbability of profit: {mc_results['probability_profit']:.1%}")
-    print(f"Mean outcome: ${mc_results['mean']:,.2f}")
-    print(f"Std deviation: ${mc_results['std']:,.2f}")
-    print("=" * 50)

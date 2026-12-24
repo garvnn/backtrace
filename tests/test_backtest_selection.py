@@ -12,21 +12,18 @@ test_stale_only_is_refused is the one that fails against the old behaviour.
 """
 
 import os
-import sys
 
 import pytest
 
-LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
+LIVE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "live")
 PROJECT_ROOT = os.path.dirname(LIVE_DIR)
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, LIVE_DIR)
 
 os.environ.setdefault("ALPACA_API_KEY", "")
 os.environ.setdefault("ALPACA_SECRET_KEY", "")
 
 from fastapi import HTTPException
 
-import api
+from live import api
 from engine.fingerprint import backtest_fingerprint
 
 CURRENT = backtest_fingerprint()

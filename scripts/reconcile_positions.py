@@ -1,21 +1,18 @@
 """
 Position reconciliation: compare Alpaca positions with database (latest portfolio snapshot).
-Flags mismatches and prints a report. Run from live/ or project root with live/.env set.
+Flags mismatches and prints a report. Run from the project root: python -m scripts.reconcile_positions
 """
 
 import os
 import sys
 import json
 
-LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(LIVE_DIR)
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, LIVE_DIR)
+LIVE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "live")
 
 from dotenv import load_dotenv
 load_dotenv(os.path.join(LIVE_DIR, ".env"))
 
-from database import Database
+from live.database import Database
 DB_PATH = os.getenv("DB_PATH") or os.path.join(LIVE_DIR, "trading.db")
 
 

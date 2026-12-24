@@ -8,10 +8,7 @@ import sys
 import json
 import tempfile
 
-LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(LIVE_DIR)
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, LIVE_DIR)
+LIVE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "live")
 
 # Use test DB so we don't mutate production
 TEST_DB = os.path.join(LIVE_DIR, "test_api_db.db")
@@ -30,8 +27,8 @@ def get_app_with_test_db():
         if "httpx" in str(e).lower():
             raise ImportError("API tests require httpx. Install with: pip install httpx") from e
         raise
-    from database import Database
-    import api as api_module
+    from live.database import Database
+    from live import api as api_module
     # Replace db with test DB
     api_module.db = Database(TEST_DB)
     return api_module.app
@@ -181,7 +178,7 @@ def test_pair_trades():
 def test_delete_trade_404():
     """DELETE /trades/99999 -> 404, once past the write gate."""
     from fastapi.testclient import TestClient
-    import api as api_module
+    from live import api as api_module
     app = get_app_with_test_db()
     client = TestClient(app)
     prev = api_module.API_KEY
@@ -197,7 +194,7 @@ def test_delete_trade_404():
 def test_write_endpoints_default_deny():
     """With no BACKTRACE_API_KEY set, order placement and deletion are 503, not open."""
     from fastapi.testclient import TestClient
-    import api as api_module
+    from live import api as api_module
     app = get_app_with_test_db()
     client = TestClient(app)
     prev = api_module.API_KEY
@@ -214,7 +211,7 @@ def test_write_endpoints_default_deny():
 def test_write_endpoints_reject_bad_key():
     """With a key configured, a missing or wrong X-API-Key is 401."""
     from fastapi.testclient import TestClient
-    import api as api_module
+    from live import api as api_module
     app = get_app_with_test_db()
     client = TestClient(app)
     prev = api_module.API_KEY
@@ -277,7 +274,7 @@ def test_live_benchmark():
 def test_run_executor_requires_ticker():
     """POST /run-executor - with a valid key, reaches the handler."""
     from fastapi.testclient import TestClient
-    import api as api_module
+    from live import api as api_module
     app = get_app_with_test_db()
     client = TestClient(app)
     prev = api_module.API_KEY

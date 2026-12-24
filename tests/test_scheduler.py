@@ -9,10 +9,7 @@ import sys
 from datetime import datetime
 import tempfile
 
-LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(LIVE_DIR)
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, LIVE_DIR)
+LIVE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "live")
 
 try:
     from apscheduler.schedulers.blocking import BlockingScheduler
@@ -27,7 +24,7 @@ def test_timezone_and_cron():
     if not HAS_APSCHEDULER:
         raise ImportError("APScheduler not installed; run: pip install -r requirements.txt")
     # Build same trigger as scheduler.py
-    import scheduler as sched_mod  # noqa: F401
+    from live import scheduler as sched_mod  # noqa: F401
     trigger = CronTrigger(
         day_of_week="mon-fri",
         hour=16,
@@ -48,7 +45,7 @@ def test_scheduler_logging():
         raise ImportError("APScheduler not installed")
     log_file = os.path.join(LIVE_DIR, "scheduler.log")
     # Scheduler module creates logger on _get_logger()
-    import scheduler as sched_mod
+    from live import scheduler as sched_mod
     log = sched_mod._get_logger()
     assert log is not None
     assert log.name == "backtrace_scheduler"
@@ -65,11 +62,11 @@ def test_test_job_runs():
     from unittest.mock import patch, MagicMock
     # Patch executor.StrategyExecutor (scheduler imports it inside run_test_job)
     with patch.dict(os.environ, {"ALPACA_API_KEY": "x", "ALPACA_SECRET_KEY": "y"}, clear=False):
-        with patch("executor.StrategyExecutor") as MockExec:
+        with patch("live.executor.StrategyExecutor") as MockExec:
             mock_instance = MagicMock()
             MockExec.return_value = mock_instance
             mock_instance.get_historical_data.return_value = None
-            from scheduler import run_test_job
+            from live.scheduler import run_test_job
             try:
                 run_test_job()
             except Exception as e:
@@ -82,13 +79,13 @@ def test_error_handling_doesnt_crash():
     """Verify run_daily_strategy exists and catches per-ticker exceptions (scheduler doesn't crash)."""
     if not HAS_APSCHEDULER:
         raise ImportError("APScheduler not installed")
-    from scheduler import run_daily_strategy
+    from live.scheduler import run_daily_strategy
     from unittest.mock import patch, MagicMock
     # With no Alpaca keys, StrategyExecutor constructor raises; scheduler will fail on first ticker.
     # With mocked executor that raises on first get_historical_data, loop should catch and continue.
     with patch.dict(os.environ, {"ALPACA_API_KEY": "k", "ALPACA_SECRET_KEY": "s"}, clear=False):
-        with patch("scheduler.TOP_10_SPY", ["T1", "T2"]):
-            with patch("executor.StrategyExecutor") as MockExec:
+        with patch("live.scheduler.TOP_10_SPY", ["T1", "T2"]):
+            with patch("live.executor.StrategyExecutor") as MockExec:
                 inst1, inst2 = MagicMock(), MagicMock()
                 inst1.get_historical_data.side_effect = RuntimeError("Simulated API failure")
                 inst2.get_historical_data.return_value = None  # skip due to insufficient data

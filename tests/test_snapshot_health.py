@@ -5,15 +5,9 @@ The fixtures here are the real production rows around 2026-07-07, the reading
 that put a 61% max drawdown on a live curve whose actual return is +1.65%.
 """
 
-import os
-import sys
 
-LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(LIVE_DIR)
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, LIVE_DIR)
 
-from snapshot_health import (
+from live.snapshot_health import (
     EMPTY_POSITIONS_VALUE_IS_CASH,
     ISOLATED_SPIKE,
     OK,

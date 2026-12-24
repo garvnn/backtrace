@@ -8,15 +8,9 @@ buying_power - the bug that drove production cash to -$6,830.22 on 2026-07-10
 while the backtest, sizing off cash, modelled nothing of the sort.
 """
 
-import os
-import sys
 
 import pytest
 
-LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(LIVE_DIR)
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, LIVE_DIR)
 
 from engine.backtest_engine import BacktestEngine
 from trading.sizing import SessionBudget, SizingPolicy, default_policy

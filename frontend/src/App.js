@@ -28,8 +28,6 @@ function App() {
   const [runLoading, setRunLoading] = useState(false);
   const [backtestError, setBacktestError] = useState(null);
   const [strategySelect, setStrategySelect] = useState('Momentum');
-  const [shortMa, setShortMa] = useState(50);
-  const [longMa, setLongMa] = useState(200);
   const [lookbackPeriod, setLookbackPeriod] = useState(120);
   const [pairs, setPairs] = useState([]);
   const [pairTrades, setPairTrades] = useState([]);
@@ -48,27 +46,18 @@ function App() {
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [activeTab, setActiveTab] = useState('Dashboard');
   const [chartRange, setChartRange] = useState('All'); // '1M' | '3M' | '6M' | '1Y' | 'All'
-  const [chartMode, setChartMode] = useState('equity'); // 'equity' | 'candles'
-  const [candleTicker, setCandleTicker] = useState('AAPL');
-  const [candleBars, setCandleBars] = useState([]);
-  const [candleLoading, setCandleLoading] = useState(false);
-  const [candleError, setCandleError] = useState(null);
   const [strategyHelpOpen, setStrategyHelpOpen] = useState(false);
   const [headerTime, setHeaderTime] = useState(() => new Date());
   const [positionsSort, setPositionsSort] = useState('pnl'); // 'pnl' | 'ticker'
   const [liveBenchmark, setLiveBenchmark] = useState(null);
   const [liveBenchmarkLoading, setLiveBenchmarkLoading] = useState(false);
   const [liveBenchmarkError, setLiveBenchmarkError] = useState(null);
-  const shortMaRef = useRef(null);
-  const longMaRef = useRef(null);
   const lookbackRef = useRef(null);
   const strategyFormRef = useRef(null);
-  const paramsForRunRef = useRef({ strategy: 'Momentum', shortMa: 50, longMa: 200, lookbackPeriod: 120, tickerB: 'MSFT', statArbTicker1: 'AAPL', statArbTicker2: 'MSFT', statArbLookback: 60, statArbEntry: 2, statArbExit: 0.5 });
+  const paramsForRunRef = useRef({ strategy: 'Momentum', lookbackPeriod: 120, tickerB: 'MSFT', statArbTicker1: 'AAPL', statArbTicker2: 'MSFT', statArbLookback: 60, statArbEntry: 2, statArbExit: 0.5 });
   useEffect(() => {
     paramsForRunRef.current = {
       strategy: strategySelect,
-      shortMa,
-      longMa,
       lookbackPeriod,
       tickerB,
       statArbTicker1,
@@ -77,7 +66,7 @@ function App() {
       statArbEntry,
       statArbExit,
     };
-  }, [strategySelect, shortMa, longMa, lookbackPeriod, tickerB, statArbTicker1, statArbTicker2, statArbLookback, statArbEntry, statArbExit]);
+  }, [strategySelect, lookbackPeriod, tickerB, statArbTicker1, statArbTicker2, statArbLookback, statArbEntry, statArbExit]);
 
   useEffect(() => {
     fetchData();
@@ -301,7 +290,7 @@ function App() {
 
   const runStrategy = async () => {
     await new Promise((r) => setTimeout(r, 0));
-    const { strategy, shortMa, longMa, lookbackPeriod, tickerB: refTickerB, statArbTicker1: refT1, statArbTicker2: refT2, statArbLookback: refLookback, statArbEntry: refEntry, statArbExit: refExit } = paramsForRunRef.current;
+    const { strategy, lookbackPeriod, tickerB: refTickerB, statArbTicker1: refT1, statArbTicker2: refT2, statArbLookback: refLookback, statArbEntry: refEntry, statArbExit: refExit } = paramsForRunRef.current;
     const ticker = strategy === 'Stat Arb' ? (refT1 || '').trim().toUpperCase() : tickerInput.trim().toUpperCase();
     if (!ticker) return;
     const tickerBVal = (strategy === 'Stat Arb' ? (refT2 || refTickerB || '').trim().toUpperCase() : '');
@@ -327,8 +316,6 @@ function App() {
         start_date: '2020-01-01',
         end_date: '2024-12-31',
         strategy,
-        short_window: shortMa,
-        long_window: longMa,
         lookback_period: lookbackPeriod,
       };
       if (strategy === 'Stat Arb') {
@@ -418,15 +405,9 @@ function App() {
     }
   };
 
-  // Live trades are keyed 'MA Crossover'; rows saved before the rename are
-  // keyed 'MeanReversion'. Comparing against only one of the two is what made
-  // MA trades render as momentum trades ("Lookback — days").
-  const isMACrossover = (name) => name === 'MA Crossover' || name === 'MeanReversion';
-
   const formatTradeParams = (trade) => {
     const p = trade.params;
     if (!p) return '—';
-    if (isMACrossover(trade.strategy)) return `Short ${p.short_window} / Long ${p.long_window}`;
     if (trade.strategy === 'Stat Arb') return `Lookback ${p.lookback ?? '—'}, entry ${p.entry_threshold ?? '—'}, exit ${p.exit_threshold ?? '—'}`;
     return `Lookback ${p.lookback_period ?? '—'} days`;
   };
@@ -611,71 +592,6 @@ function App() {
     return rows;
   }, [portfolio, positionsDetail]);
   const positionsCount = positionsFromPortfolio.length;
-
-  // Default candle symbol: largest absolute notional when prices exist; else first symbol; else AAPL.
-  const defaultCandleTicker = useMemo(() => {
-    let best = null;
-    let bestVal = 0;
-    for (const r of positionsFromPortfolio) {
-      const px = r.current_price;
-      const q = Number(r.qty ?? 0);
-      if (px != null && px > 0) {
-        const n = Math.abs(q) * px;
-        if (n > bestVal) {
-          bestVal = n;
-          best = r.symbol;
-        }
-      }
-    }
-    if (best) return best;
-    if (positionsFromPortfolio[0]?.symbol) return positionsFromPortfolio[0].symbol;
-    return 'AAPL';
-  }, [positionsFromPortfolio]);
-
-  useEffect(() => {
-    setCandleTicker((prev) => {
-      if (prev === 'AAPL' && defaultCandleTicker && defaultCandleTicker !== 'AAPL') return defaultCandleTicker;
-      return prev;
-    });
-  }, [defaultCandleTicker]);
-
-  useEffect(() => {
-    if (chartMode !== 'candles' || !candleTicker?.trim()) {
-      setCandleBars([]);
-      setCandleError(null);
-      setCandleLoading(false);
-      return undefined;
-    }
-    let cancelled = false;
-    setCandleLoading(true);
-    setCandleError(null);
-    const tr = chartRange === 'All' ? 'ALL' : chartRange;
-    fetch(
-      `${API_BASE}/daily-bars?ticker=${encodeURIComponent(candleTicker.trim())}&time_range=${encodeURIComponent(tr)}`
-    )
-      .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) {
-          const d = data?.detail;
-          const msg = typeof d === 'string' ? d : Array.isArray(d) ? d.map((x) => x.msg || x).join(', ') : 'Request failed';
-          throw new Error(msg);
-        }
-        if (cancelled) return;
-        setCandleBars(Array.isArray(data.bars) ? data.bars : []);
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setCandleError(err.message || 'Failed to load daily bars');
-          setCandleBars([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setCandleLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [chartMode, chartRange, candleTicker]);
 
   const tabs = [
     { id: 'Dashboard', label: 'Dashboard' },
@@ -1041,7 +957,6 @@ function App() {
                   disabled={runLoading}
                 >
                   <option value="Momentum">Momentum</option>
-                  <option value="MA Crossover">MA Crossover</option>
                   <option value="Stat Arb">Stat Arb</option>
                 </select>
                 {strategySelect === 'Stat Arb' && (
@@ -1065,14 +980,6 @@ function App() {
                     <input type="number" min={0.5} step={0.1} value={statArbEntry} onChange={(e) => { const v = Number(e.target.value) || 2; setStatArbEntry(v); paramsForRunRef.current.statArbEntry = v; }} className="param-input" />
                     <label className="param-label">Exit z</label>
                     <input type="number" min={0} step={0.1} value={statArbExit} onChange={(e) => { const v = Number(e.target.value) || 0.5; setStatArbExit(v); paramsForRunRef.current.statArbExit = v; }} className="param-input" />
-                  </>
-                )}
-                {strategySelect === 'MA Crossover' && (
-                  <>
-                    <label className="param-label">Short MA (days)</label>
-                    <input ref={shortMaRef} type="number" min={1} max={500} value={shortMa} onChange={(e) => { const v = Number(e.target.value) || 50; setShortMa(v); paramsForRunRef.current.shortMa = v; }} className="param-input" />
-                    <label className="param-label">Long MA (days)</label>
-                    <input ref={longMaRef} type="number" min={1} max={500} value={longMa} onChange={(e) => { const v = Number(e.target.value) || 200; setLongMa(v); paramsForRunRef.current.longMa = v; }} className="param-input" />
                   </>
                 )}
                 {strategySelect === 'Momentum' && (
@@ -1103,7 +1010,7 @@ function App() {
                     <div className="stat params-used">
                       <span className="label">Params used</span>
                       <span className="value params-text">
-                        {backtestResult.params_used.strategy === 'Stat Arb' ? `${backtestResult.params_used.ticker_a ?? backtestResult.ticker?.split('-')[0] ?? '—'}-${backtestResult.params_used.ticker_b ?? backtestResult.ticker?.split('-')[1] ?? '—'}, lookback ${backtestResult.params_used.lookback ?? '—'}, entry z ${backtestResult.params_used.entry_threshold ?? '—'}, exit z ${backtestResult.params_used.exit_threshold ?? '—'}` : isMACrossover(backtestResult.params_used.strategy) ? `Short MA ${backtestResult.params_used.short_window ?? '—'}, Long MA ${backtestResult.params_used.long_window ?? '—'}` : `Lookback ${backtestResult.params_used.lookback_period ?? '—'} days`}
+                        {backtestResult.params_used.strategy === 'Stat Arb' ? `${backtestResult.params_used.ticker_a ?? backtestResult.ticker?.split('-')[0] ?? '—'}-${backtestResult.params_used.ticker_b ?? backtestResult.ticker?.split('-')[1] ?? '—'}, lookback ${backtestResult.params_used.lookback ?? '—'}, entry z ${backtestResult.params_used.entry_threshold ?? '—'}, exit z ${backtestResult.params_used.exit_threshold ?? '—'}` : `Lookback ${backtestResult.params_used.lookback_period ?? '—'} days`}
                       </span>
                     </div>
                   )}
@@ -1162,16 +1069,9 @@ function App() {
 
             <div className="dashboard-main">
               <EquityChartPanel
-                chartMode={chartMode}
-                setChartMode={setChartMode}
                 chartRange={chartRange}
                 setChartRange={setChartRange}
                 chartData={chartData}
-                candleTicker={candleTicker}
-                setCandleTicker={setCandleTicker}
-                candleBars={candleBars}
-                candleLoading={candleLoading}
-                candleError={candleError}
                 loading={loading}
                 backtestResult={backtestResult}
                 formatCurrency={formatCurrency}
@@ -1364,13 +1264,6 @@ function App() {
                           <li><strong>|Z| &lt; 0.5:</strong> Close position (back to normal)</li>
                         </ul>
                       </div>
-                    </div>
-                  ) : strategySelect === 'MA Crossover' ? (
-                    <div className="help-content">
-                      <p><strong>MA Crossover (moving average crossover)</strong></p>
-                      <p><strong>Short MA</strong> and <strong>Long MA</strong> are the number of trading days used to compute two moving averages of the stock&apos;s closing price. The short MA reacts faster to recent prices; the long MA is smoother.</p>
-                      <p><strong>Buy:</strong> when the short MA crosses above the long MA (short &gt; long). <strong>Sell:</strong> when the short MA crosses below the long MA.</p>
-                      <p>Example: 50/200 means buy when the 50-day average is above the 200-day average.</p>
                     </div>
                   ) : (
                     <div className="help-content">

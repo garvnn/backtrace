@@ -17,7 +17,7 @@ travel with the pairs so a caller can see the evidence. The sector list stays
 as a fallback, correctly labelled as untested. validated_pairs() reports which
 is in use.
 
-Regenerate with:  python live/pairs_finder.py
+Regenerate with:  python -m live.pairs_finder
 """
 
 from __future__ import annotations
@@ -181,9 +181,9 @@ def validated_pairs():
         ),
         "note": (
             "Pairs passed an Engle-Granger cointegration test; run "
-            "python live/pairs_finder.py to refresh."
+            "python -m live.pairs_finder to refresh."
             if state["source"] == "cointegration" else
             "Hand-picked by sector and NOT tested for cointegration. Run "
-            "python live/pairs_finder.py to replace these with tested pairs."
+            "python -m live.pairs_finder to replace these with tested pairs."
         ),
     }

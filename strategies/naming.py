@@ -1,29 +1,18 @@
 """
 The one place that knows what a strategy is called.
 
-Three spellings of the MA Crossover strategy were in circulation:
+Canonical names are the display names: "Momentum" and "Stat Arb".
 
-    "MA Crossover"    what the live executor writes to trades, and what the UI shows
-    "MeanReversion"   what saved backtest_results rows are keyed on
-    MeanReversionStrategy  the class, named after a strategy it is not
-
-Six call sites reconciled those by hand - _normalize_strategy_for_db, an inline
-ternary in /monte-carlo, inline branches in /backtest and /run-executor, an
-alias set in analytics/divergence.py, and another in analytics/robustness.py -
-each with its own slightly different idea of the mapping. The frontend had a
-seventh, and got it wrong: App.js compared against 'MeanReversion' while the
-executor wrote 'MA Crossover', so MA trades rendered as momentum trades.
-
-Canonical spelling is the display name, "MA Crossover". "MeanReversion" is kept
-readable as a legacy alias because production rows are stored under it: 27
-saved backtests predate this rename and rewriting them would be rewriting
-history rather than fixing code. New rows are written canonically.
+"MA Crossover" is retired - it was a backtest-only strategy that never traded
+live - but production rows still carry it, some under its older storage key
+"MeanReversion". Those spellings stay readable here so historical trades and
+backtests keep resolving to one name. Nothing writes them any more.
 """
 
 from __future__ import annotations
 
 MOMENTUM = "Momentum"
-MA_CROSSOVER = "MA Crossover"
+MA_CROSSOVER = "MA Crossover"  # retired; read-side only
 STAT_ARB = "Stat Arb"
 
 #: Legacy spelling -> canonical. Read side only; nothing writes these.

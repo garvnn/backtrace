@@ -7,17 +7,11 @@ real Engle-Granger test - was imported by nothing.
 """
 
 import json
-import os
-import sys
 
 import pytest
 
-LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(LIVE_DIR)
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, LIVE_DIR)
 
-import pairs_config
+from live import pairs_config
 
 
 @pytest.fixture

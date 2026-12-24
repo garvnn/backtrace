@@ -2,12 +2,8 @@
 FastAPI backend for live trading dashboard.
 """
 
-import sys
 import os
 LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(LIVE_DIR)
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, LIVE_DIR)
 
 import logging
 from typing import Optional
@@ -15,10 +11,10 @@ from typing import Optional
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from database import Database
+from live.database import Database
 
 logger = logging.getLogger(__name__)
-from pairs_config import get_available_pairs, get_pair_details, is_valid_pair, validated_pairs
+from live.pairs_config import get_available_pairs, get_pair_details, is_valid_pair, validated_pairs
 import json
 from datetime import datetime, timezone, timedelta, date
 import pandas as pd
@@ -328,9 +324,6 @@ def get_portfolio_history_endpoint(strategy: str = None):
     return {"history": history_list}
 
 
-DAILY_BARS_MAX_POINTS = 500
-
-
 def _time_range_to_dates(time_range: str) -> tuple[str, str]:
     """Return (start_date, end_date) as YYYY-MM-DD, inclusive end."""
     end = datetime.now(timezone.utc).date()
@@ -350,85 +343,11 @@ def _time_range_to_dates(time_range: str) -> tuple[str, str]:
     return start.isoformat(), end.isoformat()
 
 
-def _downsample_bars(rows: list, max_points: int = DAILY_BARS_MAX_POINTS) -> list:
-    if not rows or len(rows) <= max_points:
-        return rows
-    n = len(rows)
-    step = (n - 1) / (max_points - 1)
-    indices = [0] + [int(round(i * step)) for i in range(1, max_points - 1)] + [n - 1]
-    return [rows[i] for i in indices]
-
-
-@app.get("/daily-bars")
-def get_daily_bars(ticker: str, time_range: str = "1Y"):
-    """Daily OHLCV for candlestick charts. Uses cached Yahoo data via data.loader."""
-    sym = (ticker or "").strip().upper()
-    if not sym:
-        raise HTTPException(status_code=400, detail="ticker is required")
-    start_date, end_inclusive = _time_range_to_dates(time_range)
-    # yfinance `end` is exclusive
-    end_exclusive = (date.fromisoformat(end_inclusive) + timedelta(days=1)).isoformat()
-    old_cwd = os.getcwd()
-    try:
-        os.chdir(PROJECT_ROOT)
-        from data.loader import load_data
-        df = load_data(sym, start_date, end_exclusive)
-    finally:
-        os.chdir(old_cwd)
-    if df is None or len(df) == 0:
-        return {"ticker": sym, "bars": []}
-    colmap = {str(c).lower(): c for c in df.columns}
-
-    def pick(*names):
-        for n in names:
-            if n.lower() in colmap:
-                return colmap[n.lower()]
-        return None
-
-    ocol = pick("Open")
-    hcol = pick("High")
-    lcol = pick("Low")
-    ccol = pick("Close")
-    vcol = pick("Volume")
-    if not all([ocol, hcol, lcol, ccol]):
-        raise HTTPException(status_code=422, detail="OHLC columns missing in market data")
-    rows = []
-    for idx, row in df.iterrows():
-        try:
-            if hasattr(idx, "strftime"):
-                d = idx.strftime("%Y-%m-%d")
-            else:
-                d = str(idx)[:10]
-            o, h, l, c = float(row[ocol]), float(row[hcol]), float(row[lcol]), float(row[ccol])
-            if any(pd.isna(x) for x in (o, h, l, c)):
-                continue
-            vol = None
-            if vcol is not None and pd.notna(row.get(vcol, float("nan"))):
-                try:
-                    vol = float(row[vcol])
-                except (TypeError, ValueError):
-                    vol = None
-            rows.append(
-                {
-                    "date": d,
-                    "open": o,
-                    "high": h,
-                    "low": l,
-                    "close": c,
-                    "volume": vol,
-                }
-            )
-        except (TypeError, ValueError, KeyError):
-            continue
-    rows.sort(key=lambda x: x["date"])
-    rows = _downsample_bars(rows)
-    return {"ticker": sym, "bars": rows}
-
-
 from trading_constants import INITIAL_CAPITAL
 from engine.fingerprint import backtest_fingerprint
 from strategies.naming import canonical as strategy_canonical, storage_aliases
-from snapshot_health import clean_series
+from strategies.registry import build_strategy
+from live.snapshot_health import clean_series
 
 
 def _compute_spy_benchmark(start_date: str, end_date: str, initial_capital: float):
@@ -436,9 +355,7 @@ def _compute_spy_benchmark(start_date: str, end_date: str, initial_capital: floa
     SPY buy-and-hold over [start_date, end_date] with same initial capital as the strategy backtest.
     Returns a JSON-serializable dict or None if data unavailable.
     """
-    old = os.getcwd()
     try:
-        os.chdir(PROJECT_ROOT)
         from data.loader import load_data
         from analytics.benchmark import equity_series_to_curve_list, metrics_from_equity_series
 
@@ -461,8 +378,6 @@ def _compute_spy_benchmark(start_date: str, end_date: str, initial_capital: floa
     except Exception as e:
         logger.warning("SPY benchmark failed: %s", e)
         return None
-    finally:
-        os.chdir(old)
 
 
 def _benchmark_engine(initial_capital: float):
@@ -495,30 +410,25 @@ def _spy_payload_for_live_window(start_date: str, end_inclusive: str):
     end_inclusive is the last calendar day (inclusive); yfinance end is exclusive.
     """
     end_exclusive = (date.fromisoformat(end_inclusive) + timedelta(days=1)).isoformat()
-    old = os.getcwd()
-    try:
-        os.chdir(PROJECT_ROOT)
-        from data.loader import load_data
-        from analytics.benchmark import equity_series_to_curve_list, metrics_from_equity_series
+    from data.loader import load_data
+    from analytics.benchmark import equity_series_to_curve_list, metrics_from_equity_series
 
-        spy_df = load_data("SPY", start_date, end_exclusive)
-        if spy_df is None or len(spy_df) == 0:
-            return None
-        engine = _benchmark_engine(INITIAL_CAPITAL)
-        spy_results = engine.run_buyhold(spy_df)
-        spy_pv = spy_results["portfolio_values"]
-        sm = metrics_from_equity_series(spy_pv, INITIAL_CAPITAL)
-        spy_curve_full = equity_series_to_curve_list(spy_pv)
-        return {
-            "symbol": "SPY",
-            "total_return": sm["total_return"],
-            "sharpe_ratio": sm["sharpe_ratio"],
-            "max_drawdown": sm["max_drawdown"],
-            "daily_returns": sm["daily_returns"],
-            "equity_curve": _downsample_equity_curve(spy_curve_full),
-        }
-    finally:
-        os.chdir(old)
+    spy_df = load_data("SPY", start_date, end_exclusive)
+    if spy_df is None or len(spy_df) == 0:
+        return None
+    engine = _benchmark_engine(INITIAL_CAPITAL)
+    spy_results = engine.run_buyhold(spy_df)
+    spy_pv = spy_results["portfolio_values"]
+    sm = metrics_from_equity_series(spy_pv, INITIAL_CAPITAL)
+    spy_curve_full = equity_series_to_curve_list(spy_pv)
+    return {
+        "symbol": "SPY",
+        "total_return": sm["total_return"],
+        "sharpe_ratio": sm["sharpe_ratio"],
+        "max_drawdown": sm["max_drawdown"],
+        "daily_returns": sm["daily_returns"],
+        "equity_curve": _downsample_equity_curve(spy_curve_full),
+    }
 
 
 @app.get("/performance")
@@ -669,17 +579,15 @@ def get_divergence_analysis(
     end_date: Optional[str] = None,
     backtest_id: Optional[int] = None,
     forward_fill_live: bool = False,
-    short_window: int = 50,
-    long_window: int = 200,
     lookback_period: int = 120,
     stat_lookback: int = 60,
     entry_threshold: float = 2.0,
     exit_threshold: float = 0.5,
-    include_robustness: bool = True,
+    include_bootstrap: bool = True,
     n_bootstrap: int = 1000,
 ):
     """
-    Compare saved backtest to live snapshots; attribution, rolling gaps, and optional robustness (walk-forward, bootstrap CIs, etc.).
+    Compare saved backtest to live snapshots; attribution, rolling gaps, and optional bootstrap CIs on the backtest.
     """
     from analytics.divergence import build_full_report
 
@@ -702,13 +610,11 @@ def get_divergence_analysis(
         start_date=start_date,
         end_date=end_date,
         forward_fill_live=forward_fill_live,
-        short_window=short_window,
-        long_window=long_window,
         lookback_period=lookback_period,
         stat_lookback=stat_lookback,
         entry_threshold=entry_threshold,
         exit_threshold=exit_threshold,
-        include_robustness=include_robustness,
+        include_bootstrap=include_bootstrap,
         n_bootstrap=n_bootstrap,
     )
     report["ticker"] = ticker
@@ -725,28 +631,10 @@ class BacktestRequest(BaseModel):
     start_date: str = "2020-01-01"
     end_date: str = "2024-12-31"
     strategy: str = "Momentum"
-    short_window: int = 50
-    long_window: int = 200
     lookback_period: int = 120
     lookback: int = 60
     entry_threshold: float = 2.0
     exit_threshold: float = 0.5
-
-
-def _build_strategy(strategy_name: str, short_window: int, long_window: int, lookback_period: int,
-                    ticker_a: str = None, ticker_b: str = None, lookback: int = 60,
-                    entry_threshold: float = 2.0, exit_threshold: float = 0.5):
-    from strategies.momentum import MomentumStrategy
-    from strategies.ma_crossover import MACrossoverStrategy
-    from strategies.stat_arb import StatArbStrategy
-    from strategies.naming import MA_CROSSOVER, STAT_ARB
-    name = strategy_canonical(strategy_name)
-    if name == STAT_ARB and ticker_a and ticker_b:
-        return StatArbStrategy(ticker_a=ticker_a, ticker_b=ticker_b, lookback=lookback,
-                               entry_threshold=entry_threshold, exit_threshold=exit_threshold)
-    if name == MA_CROSSOVER:
-        return MACrossoverStrategy(short_window=short_window, long_window=long_window)
-    return MomentumStrategy(lookback_period=lookback_period)
 
 
 @app.post("/backtest")
@@ -771,9 +659,7 @@ def run_backtest(req: BacktestRequest):
             )
         pair_ticker = f"{ticker}-{ticker_b}"
     response_enrichment = {}
-    old_cwd = os.getcwd()
     try:
-        os.chdir(PROJECT_ROOT)
         from data.loader import load_data
         from engine.backtest_engine import BacktestEngine
         from analytics.metrics import calculate_metrics
@@ -784,8 +670,8 @@ def run_backtest(req: BacktestRequest):
                 raise HTTPException(status_code=422, detail=f"No data for {ticker} in range {start_date} to {end_date}")
             if data_b is None or len(data_b) == 0:
                 raise HTTPException(status_code=422, detail=f"No data for {ticker_b} in range {start_date} to {end_date}")
-            strategy = _build_strategy(
-                strategy_name, req.short_window, req.long_window, req.lookback_period,
+            strategy = build_strategy(
+                strategy_name, lookback_period=req.lookback_period,
                 ticker_a=ticker, ticker_b=ticker_b, lookback=req.lookback,
                 entry_threshold=req.entry_threshold, exit_threshold=req.exit_threshold,
             )
@@ -844,7 +730,7 @@ def run_backtest(req: BacktestRequest):
         data = load_data(ticker, start_date, end_date)
         if data is None or len(data) == 0:
             raise HTTPException(status_code=422, detail=f"No data for {ticker} in range {start_date} to {end_date}")
-        strategy = _build_strategy(strategy_name, req.short_window, req.long_window, req.lookback_period)
+        strategy = build_strategy(strategy_name, lookback_period=req.lookback_period)
         engine = BacktestEngine()
         results = engine.run(data, strategy)
         metrics = calculate_metrics(results)
@@ -860,8 +746,6 @@ def run_backtest(req: BacktestRequest):
             results["portfolio_values"],
             params={
                 "strategy": strategy_name,
-                "short_window": req.short_window,
-                "long_window": req.long_window,
                 "lookback_period": req.lookback_period,
             },
             code_fingerprint=backtest_fingerprint(),
@@ -872,15 +756,11 @@ def run_backtest(req: BacktestRequest):
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-    finally:
-        os.chdir(old_cwd)
     saved = db.get_backtest_results(ticker=ticker, strategy=storage_aliases(strategy_name))
     result = dict(saved[0]) if saved else {}
     result["equity_curve"] = _downsample_equity_curve(result.get("equity_curve") or [])
     result["params_used"] = {
         "strategy": strategy_name,
-        "short_window": req.short_window,
-        "long_window": req.long_window,
         "lookback_period": req.lookback_period,
     }
     result.update(response_enrichment)
@@ -1054,8 +934,6 @@ class RunExecutorRequest(BaseModel):
     ticker: str = "AAPL"
     ticker_b: str = None
     pair_name: str = None
-    short_window: int = 50
-    long_window: int = 200
     lookback_period: int = 120
     lookback: int = 60
     entry_threshold: float = 2.0
@@ -1083,16 +961,14 @@ def run_executor(req: RunExecutorRequest = None, _auth: bool = Depends(require_w
                 status_code=400,
                 detail=f"Invalid pair: {ticker_a}-{ticker_b}. Use preset pairs from the dropdown.",
             )
-    old_cwd = os.getcwd()
     try:
-        os.chdir(LIVE_DIR)
-        from executor import StrategyExecutor
-        strategy = _build_strategy(
-            strategy_name, req.short_window, req.long_window, req.lookback_period,
+        from live.executor import StrategyExecutor
+        strategy = build_strategy(
+            strategy_name, lookback_period=req.lookback_period,
             ticker_a=ticker_a, ticker_b=ticker_b, lookback=req.lookback,
             entry_threshold=req.entry_threshold, exit_threshold=req.exit_threshold,
         )
-        params = {"short_window": req.short_window, "long_window": req.long_window, "lookback_period": req.lookback_period}
+        params = {"lookback_period": req.lookback_period}
         if strategy_name == "Stat Arb":
             params = {"lookback": req.lookback, "entry_threshold": req.entry_threshold, "exit_threshold": req.exit_threshold}
         executor = StrategyExecutor(strategy, ticker=ticker_a, params=params)
@@ -1105,8 +981,6 @@ def run_executor(req: RunExecutorRequest = None, _auth: bool = Depends(require_w
             "message": "Strategy run complete. Check portfolio and trades.",
             "params_used": {
                 "strategy": strategy_name,
-                "short_window": req.short_window,
-                "long_window": req.long_window,
                 "lookback_period": req.lookback_period,
             },
         }
@@ -1120,8 +994,6 @@ def run_executor(req: RunExecutorRequest = None, _auth: bool = Depends(require_w
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-    finally:
-        os.chdir(old_cwd)
 
 
 if __name__ == "__main__":

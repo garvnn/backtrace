@@ -11,12 +11,8 @@ import json
 import tempfile
 from datetime import datetime
 
-LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(LIVE_DIR)
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, LIVE_DIR)
 
-from database import Database
+from live.database import Database
 
 
 REQUIRED_TABLES = ["trades", "portfolio_snapshots", "backtest_results", "pair_trades"]

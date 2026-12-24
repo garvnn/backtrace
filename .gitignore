@@ -29,3 +29,6 @@ results/
 
 # OS
 .DS_Store
+
+# Private exports of broker + production records (never commit)
+data/private/

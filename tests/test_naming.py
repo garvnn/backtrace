@@ -11,13 +11,7 @@ Both cover bugs that were silent in production rather than loud:
     no backtest to compare its live trades against.
 """
 
-import os
-import sys
 
-LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(LIVE_DIR)
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, LIVE_DIR)
 
 from data.symbols import to_alpaca, to_yahoo
 from strategies.naming import (
@@ -104,7 +98,7 @@ def test_empty_symbol_is_not_an_error():
 
 def test_whole_live_universe_maps_cleanly():
     """The scheduler's universe is the input that actually reaches the loader."""
-    from scheduler import TOP_10_SPY
+    from live.scheduler import TOP_10_SPY
 
     for sym in TOP_10_SPY:
         mapped = to_yahoo(sym)

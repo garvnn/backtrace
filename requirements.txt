@@ -23,8 +23,6 @@ pytz==2025.2
 # Config
 python-dotenv==1.2.1
 
-# Plotting
-matplotlib==3.10.8
 
 # Tests
 pytest==8.4.1

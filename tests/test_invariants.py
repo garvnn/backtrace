@@ -9,20 +9,15 @@ Run after an executor cycle against the same DB_PATH the executor writes to:
 import json
 import os
 import sqlite3
-import sys
 
 import numpy as np
 import pandas as pd
 import pytest
 from dotenv import load_dotenv
 
-LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(LIVE_DIR)
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, LIVE_DIR)
+LIVE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "live")
 
-from database import Database
-from strategies.ma_crossover import MACrossoverStrategy
+from live.database import Database
 from strategies.momentum import MomentumStrategy
 from strategies.stat_arb import StatArbStrategy
 from trading_constants import MAX_DOLLAR_PER_STOCK
@@ -316,12 +311,9 @@ def test_signals_are_valid_values():
     momentum = MomentumStrategy(lookback_period=120)
     _assert_valid_signals(momentum.generate_signals(data), "Momentum")
 
-    ma_cross = MACrossoverStrategy(short_window=50, long_window=200)
-    _assert_valid_signals(ma_cross.generate_signals(data), "MA Crossover")
-
     stat_arb = StatArbStrategy("AAPL", "MSFT", lookback=60)
     sig_a, sig_b = stat_arb.generate_signals(data, data_b)
     _assert_valid_signals(sig_a, "Stat Arb (leg A)")
     _assert_valid_signals(sig_b, "Stat Arb (leg B)")
 
-    print_result("test_signals_are_valid_values", True, "Momentum, MA Crossover, Stat Arb OK")
+    print_result("test_signals_are_valid_values", True, "Momentum, Stat Arb OK")

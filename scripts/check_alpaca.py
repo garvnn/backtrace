@@ -1,8 +1,8 @@
 """
 Alpaca connectivity check: confirms credentials work and reports account state.
 
-Read-only — places no orders. Run from anywhere:
-    python scripts/check_alpaca.py
+Read-only — places no orders. Run from the project root:
+    python -m scripts.check_alpaca
 """
 
 import os

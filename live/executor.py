@@ -3,10 +3,7 @@ Strategy executor - runs BackTrace strategies live.
 """
 
 import os
-import sys
 import time
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, PROJECT_ROOT)
 
 from dotenv import load_dotenv
 from alpaca.trading.client import TradingClient
@@ -21,16 +18,15 @@ import numpy as np
 import pandas as pd
 
 from strategies.momentum import MomentumStrategy
-from strategies.ma_crossover import MACrossoverStrategy
 from strategies.stat_arb import StatArbStrategy
 
-from database import Database
-from snapshot_health import (
+from live.database import Database
+from live.snapshot_health import (
     EMPTY_POSITIONS_VALUE_IS_CASH,
     SNAPSHOT_RETRY_DELAY_SECONDS,
     reconcile_snapshot,
 )
-from alpaca_retry import with_retry
+from live.alpaca_retry import with_retry
 from trading.sizing import SessionBudget, SizingPolicy, default_policy
 from trading_constants import ALPACA_DATA_FEED, PAIR_CAPITAL_FRACTION
 
@@ -50,7 +46,7 @@ def _resolve_feed():
         print(f"Unknown ALPACA_DATA_FEED {name!r}; falling back to IEX")
         return DataFeed.IEX
 
-# Load .env from live/ so it works when run as "python live/executor.py" from project root
+# Load .env from live/ regardless of the working directory
 LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
 _env_path = os.path.join(LIVE_DIR, ".env")
 load_dotenv(_env_path)
@@ -94,7 +90,7 @@ class StrategyExecutor:
                  sizing=None):
         self.strategy = strategy
         self.ticker = ticker
-        self.params = params  # optional dict e.g. short_window, long_window, lookback_period for logging
+        self.params = params  # optional dict of strategy parameters, for logging
         self.session_budget = session_budget  # optional SessionBudget shared across a batch run
         # The same policy BacktestEngine sizes with, so a given (capital,
         # price) pair produces the same share count on both sides. Overridable
@@ -794,7 +790,7 @@ class StrategyExecutor:
         print("="*60)
 
     def _run_single(self):
-        """Single-ticker flow (Momentum / MA Crossover)."""
+        """Single-ticker flow (Momentum)."""
         print(f"Running {self.strategy.name} on {self.ticker}")
         print(f"Time: {datetime.now()}")
         print("="*60)
@@ -1006,10 +1002,3 @@ class StrategyExecutor:
         sb = signal_b.iloc[-1]
         print(f"Latest signals: {ticker_a}={sa}, {ticker_b}={sb}")
         self.execute_signal_pair(sa, sb, data_a, data_b)
-
-
-if __name__ == "__main__":
-    strategy = MomentumStrategy()
-    executor = StrategyExecutor(strategy, ticker='AAPL')
-    executor.run()
-    executor.log_portfolio_snapshot()
