@@ -132,26 +132,17 @@ def run_daily_strategy():
     # Kept so the run can take exactly one account-level snapshot at the end.
     last_executor = None
 
-    # Settle the PREVIOUS run's orders before placing new ones. A DAY market
-    # order submitted at 16:30 fills at the next open, ~17 hours later, so there
-    # is nothing to poll at submit time - each run reconciles the last one.
+    # Bring the database in step with the broker before placing new orders: settle
+    # the previous run's fills (a DAY order placed at 16:30 fills at the next
+    # open, ~17 hours later, so there is nothing to poll at submit time), mirror
+    # every order, execution, dividend and fee, and fill any gaps in the record.
+    # See live/broker_sync.py. It only fills empty fields and adds rows.
     try:
-        reconciler = StrategyExecutor(MomentumStrategy(), ticker=TOP_10_SPY[0])
-        changes = reconciler.reconcile_open_orders()
-        if changes:
-            filled = [c for c in changes if (c["status"] or "").lower() == "filled"]
-            log.info("Reconciled %d open order(s); %d now filled", len(changes), len(filled))
-            for c in filled:
-                if c["slippage"] is not None:
-                    log.info(
-                        "  %s %s: ref %.4f -> fill %.4f (slippage %+.4f)",
-                        c["ticker"], c["side"], float(c["reference_price"]),
-                        c["filled_avg_price"], c["slippage"],
-                    )
-        else:
-            log.info("No open orders to reconcile")
-    except Exception as recon_err:
-        log.error("Order reconciliation failed (continuing to trade): %s", recon_err)
+        from live.broker_sync import sync
+        probe = StrategyExecutor(MomentumStrategy(), ticker=TOP_10_SPY[0])
+        sync(probe.db.db_path, probe.trading_client, log=log.info)
+    except Exception as sync_err:
+        log.error("Broker sync failed (continuing to trade): %s", sync_err)
 
     for ticker in TOP_10_SPY:
         try:
