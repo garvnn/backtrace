@@ -52,6 +52,13 @@ class Database:
             # same-session - a trade the backtest cannot reproduce. Without this
             # tag, manual intraday runs silently contaminate the comparison.
             'fill_model TEXT',
+            # Provenance, filled in by live/broker_sync.py. NULL means "as the
+            # executor wrote it". The sync only ever fills empty fields, so an
+            # original value is never replaced, and these say which ones it filled.
+            'filled_at TEXT',          # broker fill time (UTC ISO)
+            'fill_source TEXT',        # 'broker_sync' when the fill came from the sync
+            'price_source TEXT',       # 'decision_log' when price was recovered from execution_logs
+            'record_source TEXT',      # 'restored' for a row rebuilt after it was deleted
         ):
             try:
                 cursor.execute(f'ALTER TABLE trades ADD COLUMN {column_ddl}')
@@ -138,22 +145,63 @@ class Database:
                 details_json TEXT
             )
         ''')
-        
+
+        # Broker mirror, maintained by live/broker_sync.py. trades is what the
+        # application decided; these are what Alpaca says happened. Every order on
+        # the account is mirrored, so an order the application never recorded is
+        # visible as a broker_orders row with no trades row.
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS broker_orders (
+                order_id TEXT PRIMARY KEY,
+                client_order_id TEXT,
+                symbol TEXT NOT NULL,
+                side TEXT NOT NULL,
+                qty REAL,
+                filled_qty REAL,
+                filled_avg_price REAL,
+                status TEXT,
+                created_at TEXT,
+                filled_at TEXT,
+                synced_at TEXT NOT NULL
+            )
+        ''')
+        # One row per execution, so a partially filled order has several.
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS broker_executions (
+                activity_id TEXT PRIMARY KEY,
+                order_id TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                side TEXT NOT NULL,
+                qty REAL NOT NULL,
+                price REAL NOT NULL,
+                transaction_time TEXT NOT NULL,
+                synced_at TEXT NOT NULL
+            )
+        ''')
+        # Cash movements that are not fills: dividends, fees, transfers.
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS broker_cash_activities (
+                activity_id TEXT PRIMARY KEY,
+                activity_type TEXT NOT NULL,
+                net_amount REAL NOT NULL,
+                symbol TEXT,
+                effective_at TEXT NOT NULL,
+                description TEXT,
+                synced_at TEXT NOT NULL
+            )
+        ''')
+
         conn.commit()
         conn.close()
         print("Database initialized")
     
-    # An order is settled once Alpaca reports one of these. Anything else is
-    # still open and gets re-polled on the next reconciliation pass.
-    TERMINAL_ORDER_STATUSES = ("filled", "canceled", "cancelled", "expired", "rejected")
-
     def log_trade(self, strategy, ticker, side, qty, price=None, order_id=None, status='submitted',
                   params=None, client_order_id=None, fill_model=None):
         """
         Record an order at submission time.
 
         price is the decision-time reference (prior close), not a fill price.
-        Fills arrive later via update_trade_fill; until then filled_avg_price is
+        Fills arrive later via live/broker_sync.py; until then filled_avg_price is
         NULL and status is whatever the broker returned on submit.
         """
         conn = sqlite3.connect(self.db_path)
@@ -170,51 +218,6 @@ class Database:
         conn.commit()
         conn.close()
 
-    def get_unreconciled_orders(self, max_age_days=10):
-        """
-        Orders not yet in a terminal state, newest first.
-
-        A DAY market order submitted after the close does not fill for ~17 hours,
-        so polling synchronously at submit time cannot work. Instead the next
-        scheduler run settles the previous run's orders. max_age_days bounds how
-        far back to look so a permanently stuck row is not re-polled forever.
-        """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        placeholders = ",".join("?" for _ in self.TERMINAL_ORDER_STATUSES)
-        cursor.execute(f'''
-            SELECT id, timestamp, strategy, ticker, side, qty, price, order_id, status
-            FROM trades
-            WHERE order_id IS NOT NULL
-              AND TRIM(order_id) != ''
-              AND (status IS NULL OR LOWER(status) NOT IN ({placeholders}))
-              AND julianday('now') - julianday(timestamp) <= ?
-            ORDER BY timestamp DESC
-        ''', (*self.TERMINAL_ORDER_STATUSES, max_age_days))
-        rows = cursor.fetchall()
-        conn.close()
-        return [
-            {
-                "id": r[0], "timestamp": r[1], "strategy": r[2], "ticker": r[3],
-                "side": r[4], "qty": r[5], "price": r[6], "order_id": r[7], "status": r[8],
-            }
-            for r in rows
-        ]
-
-    def update_trade_fill(self, trade_id, status, filled_qty=None, filled_avg_price=None):
-        """Write back what the broker reports for an order. Returns True if a row changed."""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute('''
-            UPDATE trades
-            SET status = ?, filled_qty = ?, filled_avg_price = ?, reconciled_at = ?
-            WHERE id = ?
-        ''', (status, filled_qty, filled_avg_price, datetime.now().isoformat(), trade_id))
-        changed = cursor.rowcount
-        conn.commit()
-        conn.close()
-        return changed > 0
-    
     def log_portfolio_snapshot(self, strategy, portfolio_value, cash, positions,
                                data_quality=None):
         """
@@ -298,7 +301,8 @@ class Database:
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         cols = ('id, timestamp, strategy, ticker, side, qty, price, order_id, status, params, '
-                'filled_qty, filled_avg_price, reconciled_at, client_order_id, fill_model')
+                'filled_qty, filled_avg_price, reconciled_at, client_order_id, fill_model, '
+                'filled_at, fill_source, price_source, record_source')
         if strategy:
             cursor.execute(f'SELECT {cols} FROM trades WHERE strategy = ? ORDER BY timestamp DESC', (strategy,))
         else:
@@ -332,6 +336,11 @@ class Database:
                 "reconciled_at": row[12],
                 "client_order_id": row[13],
                 "fill_model": row[14],
+                "filled_at": row[15],
+                # Provenance: NULL means the executor wrote the value itself.
+                "fill_source": row[16],
+                "price_source": row[17],
+                "record_source": row[18],
             })
         return out
 
