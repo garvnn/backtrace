@@ -13,7 +13,7 @@ from live import api, views
 from live.database import Database, utc_stamp
 from live.migrations import connect
 
-ROUTES = ["/", "/health", "/account", "/performance", "/divergence", "/orders", "/reconciliation",
+ROUTES = ["/", "/health", "/account", "/divergence", "/orders", "/reconciliation",
           "/runs", "/execution-logs", "/trades", "/portfolio-history"]
 
 
@@ -30,7 +30,8 @@ def client(db):
 
 
 def _snapshot(db, when, value, cash=100.0, positions=None, quality="ok"):
-    db.log_portfolio_snapshot("Momentum", value, cash, positions or {"AAPL": 1}, quality, taken_at=when)
+    held = {"AAPL": 1} if positions is None else positions
+    db.log_portfolio_snapshot("Momentum", value, cash, held, quality, taken_at=when)
 
 
 # --------------------------------------------------------------- what it returns
@@ -61,19 +62,12 @@ def test_account_is_the_scheduler_s_reading_and_falls_back_to_a_snapshot(client,
     assert [h["ticker"] for h in account["holds"]] == ["META"]
 
 
-def test_performance_uses_one_value_a_day_and_names_what_it_left_out(client, db):
-    _snapshot(db, "2026-07-02T20:30:00", 100_000.0, cash=40_000.0)
-    _snapshot(db, "2026-07-06T14:00:00", 95_000.0, cash=40_000.0)
+def test_a_defective_snapshot_is_not_shown_and_not_hidden(client, db):
     _snapshot(db, "2026-07-06T20:30:00", 90_000.0, cash=40_000.0)
     # The July 7 defect: the value is only the cash, and no holdings were returned.
     _snapshot(db, "2026-07-07T20:30:00", 40_000.0, cash=40_000.0, positions={}, quality=None)
-    _snapshot(db, "2026-07-08T20:30:00", 99_000.0, cash=40_000.0)
-    p = client.get("/performance").json()
-    assert [d["date"] for d in p["curve"]] == ["2026-07-02", "2026-07-06", "2026-07-08"]
-    assert p["return_pct"] == pytest.approx(-1.0)
-    assert p["max_drawdown_pct"] == pytest.approx(-10.0)
-    assert p["excluded_dates"] == ["2026-07-07"]
-    assert len(client.get("/portfolio-history").json()["history"]) == 5, "the raw table hides nothing"
+    assert client.get("/account").json()["value"] == 90_000.0
+    assert len(client.get("/portfolio-history").json()["history"]) == 2, "the raw table leaves nothing out"
 
 
 def test_orders_show_where_each_part_came_from_and_list_the_untracked(client, db):
@@ -140,8 +134,8 @@ def test_a_valid_ticker_is_accepted_in_either_case(client, db):
 def test_an_internal_error_gives_a_reference_and_no_details(client, monkeypatch, caplog):
     def fail(db):
         raise RuntimeError("could not open /data/trading.db with key PKSECRET")
-    monkeypatch.setattr(views, "performance", fail)
-    response = client.get("/performance")
+    monkeypatch.setattr(views, "account", fail)
+    response = client.get("/account")
     assert response.status_code == 500
     assert set(response.json()) == {"detail", "reference"}
     assert "trading.db" not in response.text and "PKSECRET" not in response.text

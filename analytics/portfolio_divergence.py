@@ -46,17 +46,17 @@ EMPTY_READ = date(2026, 7, 7)
 DOUBLE_SUBMIT = date(2026, 3, 17)
 
 LABELS = {
-    "july_7_rebuy": "Empty position read on 7 July: four holdings bought twice",
+    "july_7_rebuy": "Empty position read on July 7: four holdings bought twice",
     "meta_blocked": "Deleted trade row: META entries blocked",
-    "double_submit": "NVDA order submitted twice on 17 March",
-    "margin_sizing": "Buys sized off margin, not cash, before 10 August",
+    "double_submit": "NVDA order submitted twice on March 17",
+    "margin_sizing": "Buys sized off margin, not cash, before August 10",
     "test_orders": "Orders placed by the test suite",
     "fill_prices": "Fill prices versus the official open",
     "costs": "Backtest charges 10 bp per trade; paper trading charges only fees",
     "dividends": "Dividends the paper account did not pay",
     "price_feed": "Decisions made on Alpaca prices (unadjusted until May), not Yahoo",
     "not_simulated": "Actual holdings not reproduced by the simulation",
-    "marking": "Live valued at 16:30, backtest at the official close",
+    "marking": "Live valued at 4:30 PM, backtest at the official close",
 }
 
 #: What sort of cause each one is. The last two are what the explanation does not cover.

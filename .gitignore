@@ -40,3 +40,6 @@ data/private/
 
 # Personal notes
 docs/interview-prep/
+
+# Local tooling
+.claude/

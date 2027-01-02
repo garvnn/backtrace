@@ -120,7 +120,7 @@ def _append_only(conn):
     """
     Refuse, in the database, to delete a record or overwrite a recorded value.
 
-    Five trade rows deleted through the dashboard blocked META for months. A correction is
+    Five deleted trade rows blocked META for months. A correction is
     a new, labelled row. Filling an empty field of a trade is allowed: that is how a fill
     price arrives.
     """

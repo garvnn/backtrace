@@ -167,6 +167,10 @@ class Database:
         rows = self._rows(f"SELECT * FROM portfolio_snapshots {where} ORDER BY timestamp, id", args)
         return [{**r, "positions": _loads(r["positions"], {})} for r in rows]
 
+    def get_first_snapshot_time(self):
+        """When the record starts, or None."""
+        return self._rows("SELECT MIN(timestamp) AS t FROM portfolio_snapshots")[0]["t"]
+
     def get_latest_snapshot(self):
         """The newest snapshot as {timestamp, positions}, or None."""
         rows = self._rows("SELECT timestamp, positions FROM portfolio_snapshots "

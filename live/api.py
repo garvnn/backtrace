@@ -74,12 +74,6 @@ def get_account():
     return views.account(db)
 
 
-@app.get("/performance")
-def get_performance():
-    """The live account's value by day since the record starts."""
-    return views.performance(db)
-
-
 @app.get("/divergence")
 def get_divergence():
     """The published study: how far live drifted from its backtest, and why."""

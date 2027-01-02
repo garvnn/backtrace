@@ -11,7 +11,7 @@ so the block is now explicit instead. Delete the entry to release it.
 """
 
 ENTRY_HOLDS = {
-    "META": "held by decision 2027-01-01; see docs/untracked-orders.md",
+    "META": "No new purchases, by decision on 2027-01-01. See docs/untracked-orders.md",
 }
 
 

@@ -9,7 +9,6 @@ import json
 from functools import lru_cache
 
 from analytics.reconciliation import norm_symbol, parse_ts
-from live.health import NEW_YORK
 from live.holds import ENTRY_HOLDS
 from live.known_orders import KNOWN_UNTRACKED
 from live.settings import DIVERGENCE_JSON
@@ -39,33 +38,6 @@ def account(db):
                           for t, q in sorted(last["positions"].items())]}
 
 
-def performance(db):
-    """
-    The live account since its first snapshot: one value per New York date.
-
-    Readings that describe a state the account was not in are left out and named. They
-    stay in the table.
-    """
-    kept, excluded = clean_series(db.get_portfolio_history())
-    days = {}
-    for s in kept:
-        days[parse_ts(s["timestamp"]).astimezone(NEW_YORK).date().isoformat()] = float(s["portfolio_value"])
-    curve = [{"date": d, "value": v} for d, v in sorted(days.items())]
-    if not curve:
-        return {"from": None, "to": None, "curve": [], "excluded_dates": []}
-    peak, drawdown = curve[0]["value"], 0.0
-    for p in curve:
-        peak = max(peak, p["value"])
-        drawdown = min(drawdown, p["value"] / peak - 1)
-    return {
-        "from": curve[0]["date"], "to": curve[-1]["date"],
-        "start_value": curve[0]["value"], "end_value": curve[-1]["value"],
-        "return_pct": (curve[-1]["value"] / curve[0]["value"] - 1) * 100,
-        "max_drawdown_pct": drawdown * 100, "curve": curve,
-        "excluded_dates": sorted({e["timestamp"][:10] for e in excluded}),
-    }
-
-
 def orders(db, limit):
     """
     Every order since the record starts, newest first: what the strategy decided, beside
@@ -86,8 +58,8 @@ def orders(db, limit):
             "row_source": t["record_source"], "fill_source": t["fill_source"],
             "price_source": t["price_source"], "note": None,
         })
-    history = db.get_portfolio_history()
-    start = parse_ts(history[0]["timestamp"]) if history else None
+    first = db.get_first_snapshot_time()
+    start = parse_ts(first) if first else None
     recorded = {t["order_id"] for t in trades}
     for o in broker:
         if o["id"] in recorded or not o["created_at"] or not start or not o["filled_at"] \
