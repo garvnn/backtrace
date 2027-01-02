@@ -4,13 +4,10 @@ live executor.
 
 They used to compute this separately, against different capital bases:
 
-    backtest single  min(10_000, cash * 0.95)                  / prior close
-    live single      min(10_000, buying_power * 0.95)          / prior close
-    backtest pair    equity * 0.95 * 0.45         ~ 0.43x equity
-    live pair        buying_power * 0.45          ~ 0.90x equity at 2x margin
+    backtest   min(10_000, cash * 0.95)            / prior close
+    live       min(10_000, buying_power * 0.95)    / prior close
 
-The single-name paths agreed only because the $10,000 cap bound on both sides.
-The pair paths differed by roughly 2x outright.
+They agreed only while the $10,000 cap bound on both sides.
 
 That is not a tidiness problem. This project exists to measure how far live
 returns diverge from the backtest and attribute the gap to execution timing,
@@ -91,21 +88,6 @@ class SizingPolicy:
         if not math.isfinite(dollars):
             return 0
         return max(0, int(dollars // price))
-
-    def pair_notional(self, available_capital, pair_fraction) -> float:
-        """
-        Per-leg dollars for a two-legged spread.
-
-        Applies capital_fraction first, then pair_fraction, matching what the
-        backtest already did (equity * 0.95 * 0.45). The live path applied only
-        pair_fraction, and to buying_power rather than equity, which is where
-        the 2x came from.
-
-        max_notional_per_symbol is deliberately not applied: it is a
-        single-name limit, and a spread leg is half a position, not a position.
-        """
-        base = _non_negative(available_capital) * self.capital_fraction
-        return max(0.0, base * _non_negative(pair_fraction))
 
 
 class SessionBudget:

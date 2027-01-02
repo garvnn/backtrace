@@ -1,19 +1,15 @@
 """
 Pair selection tool for statistical arbitrage.
 Finds cointegrated stock pairs from a fixed universe using yfinance and statsmodels.
-Run from the project root: python -m live.pairs_finder
+Run from the project root: python -m research.pairs_finder
 """
 
-import os
-import json
 import numpy as np
 import pandas as pd
 import yfinance as yf
 from statsmodels.tsa.stattools import coint
 
-from data.symbols import to_alpaca, to_yahoo
-
-# Allow running from project root or live/
+from data.symbols import to_yahoo
 
 # Fixed universe: tech + beverage (liquid names likely to have cointegrated pairs)
 UNIVERSE = [
@@ -31,9 +27,8 @@ TOP_N = 5
 
 def download_prices(symbols, start_date, end_date):
     """Download daily close prices for all symbols; return DataFrame with aligned index."""
-    # Yahoo spells class shares with a hyphen where Alpaca uses a dot. The
-    # current universe has none, but this file now feeds pairs_config, so a
-    # symbol added later must not silently return an empty frame.
+    # Yahoo spells class shares with a hyphen where Alpaca uses a dot. The current universe
+    # has none, but a symbol added later must not silently return an empty frame.
     df = yf.download(
         [to_yahoo(s) for s in symbols],
         start=start_date,
@@ -53,8 +48,7 @@ def download_prices(symbols, start_date, end_date):
     # Multi-index: (Ticker, OHLC) -> extract Close per symbol.
     #
     # Columns come back spelled the way Yahoo was asked, so look up by the
-    # Yahoo form and key the result by the canonical (Alpaca) one - callers,
-    # and pairs_output.json, speak canonical.
+    # Yahoo form and key the result by the canonical (Alpaca) one.
     closes = {}
     for sym in symbols:
         yahoo_sym = to_yahoo(sym)
@@ -125,7 +119,8 @@ def find_cointegrated_pairs(
                 continue
             try:
                 score, pvalue, _ = coint(pa, pb)
-            except Exception:
+            except (ValueError, np.linalg.LinAlgError) as exc:
+                print(f"{a}-{b} skipped: {exc}")
                 continue
             if pvalue >= pvalue_threshold:
                 continue
@@ -169,12 +164,6 @@ def main():
         print(f"   spread_mean: {p['spread_mean']:.6f}")
         print(f"   spread_std:  {p['spread_std']:.6f}")
         print(f"   pair_name:   {p['ticker_a']}-{p['ticker_b']}")
-
-    # Optionally save for executor/API
-    out_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pairs_output.json")
-    with open(out_path, "w") as f:
-        json.dump(pairs, f, indent=2)
-    print(f"\nSaved top {len(pairs)} pairs to {out_path}")
 
 
 if __name__ == "__main__":

@@ -206,7 +206,7 @@ def clean_series(points):
     """
     labels = classify_series(points)
     kept, excluded = [], []
-    for row, label in zip(points, labels):
+    for row, label in zip(points, labels, strict=True):
         if label["status"] == OK:
             kept.append(row)
         else:

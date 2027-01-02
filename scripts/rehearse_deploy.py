@@ -86,8 +86,9 @@ def changed_values(before, after):
     return settled, bad
 
 
-def rehearse(data, ref, folder):
+def rehearse(data, ref, folder, rollback=True):
     from live import broker_sync
+    from live.account_check import check_account
     from live.database import Database
     path = os.path.join(folder, "production-copy.db")
     Deployed = deployed_database_class(ref, folder)
@@ -119,15 +120,19 @@ def rehearse(data, ref, folder):
     unfilled = conn.execute("SELECT COUNT(*) FROM trades WHERE filled_avg_price IS NULL").fetchone()[0]
     conn.close()
 
-    # Rollback: the deployed code against the migrated file.
-    old = Deployed(path)
-    old.log_trade("Momentum", "AAPL", "BUY", 1, price=1.0, order_id="rollback-check")
-    rolled_back = (len(old.get_all_trades()) == len(after["trades"]) + 1
-                   and len(old.get_portfolio_history()) == len(after["portfolio_snapshots"]))
+    report, problems = check_account(db)
+
+    rolled_back = None
+    if rollback:  # the deployed code against the migrated file
+        old = Deployed(path)
+        old.log_trade("Momentum", "AAPL", "BUY", 1, price=1.0, order_id="rollback-check")
+        rolled_back = (len(old.get_all_trades()) == len(after["trades"]) + 1
+                       and len(old.get_portfolio_history()) == len(after["portfolio_snapshots"]))
     return {"rows": {t: len(r) for t, r in before.items()}, "added": added, "changed": bad, "settled": settled,
             "log": log, "second_sync": {k: len(v) for k, v in again.items() if v},
             "integrity": integrity, "trades_without_fill": unfilled, "rollback_works": rolled_back,
-            "last_signal_meta": db.get_last_executed_signal("Momentum", "META")}
+            "account": report, "account_problems": problems,
+            "backup": os.path.exists(path + ".v0.bak")}
 
 
 def main():
@@ -152,10 +157,18 @@ def main():
         "database integrity": r["integrity"] == "ok",
         "every trade has a fill price": r["trades_without_fill"] == 0,
         "second sync changes nothing": not r["second_sync"],
+        "the account check finds no problem": not r["account_problems"],
+        "a copy from before the migration was kept": r["backup"],
         "deployed code still works on the migrated file": r["rollback_works"],
     }
     for name, ok in checks.items():
         print(f"  [{'ok' if ok else 'FAIL'}] {name}")
+    a = r["account"]
+    print(f"  holdings explained on {a['days_matched']} of {a['days']} days (not {', '.join(a['mismatched_dates'])}); "
+          f"cash difference ${a['cash_difference']:.2f}; {len(a['untracked'])} untracked orders, "
+          f"{sum(1 for o in a['untracked'] if o['explanation'])} explained")
+    for problem in r["account_problems"]:
+        print("       account check:", problem)
     for bad in r["changed"][:20]:
         print("       changed:", bad)
     if r["second_sync"]:

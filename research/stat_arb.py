@@ -6,6 +6,7 @@ Trades cointegrated pairs when the spread diverges (z-score) and mean-reverts.
 
 import numpy as np
 import pandas as pd
+
 from strategies.base import Strategy
 
 

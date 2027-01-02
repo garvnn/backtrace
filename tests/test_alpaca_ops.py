@@ -11,7 +11,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-
 from live.alpaca_retry import (
     MAX_DELAY_SECONDS,
     backoff_delay,

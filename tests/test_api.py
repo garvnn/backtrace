@@ -1,298 +1,161 @@
 """
-API endpoint tests: all routes return correct shape, query params, CORS, error responses.
-Uses FastAPI TestClient. Uses live DB in live/ (read-only where possible).
+The public API: what it returns, and what it will not do.
 """
 
-import os
-import sys
 import json
-import tempfile
+import subprocess
+import sys
 
-LIVE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "live")
+import pytest
+from fastapi.testclient import TestClient
 
-# Use test DB so we don't mutate production
-TEST_DB = os.path.join(LIVE_DIR, "test_api_db.db")
-if os.path.exists(TEST_DB):
-    os.remove(TEST_DB)
+from live import api, views
+from live.database import Database, utc_stamp
+from live.migrations import connect
 
-os.environ.setdefault("ALPACA_API_KEY", "")
-os.environ.setdefault("ALPACA_SECRET_KEY", "")
-
-
-def get_app_with_test_db():
-    """Create FastAPI app instance with test database."""
-    try:
-        from fastapi.testclient import TestClient
-    except ImportError as e:
-        if "httpx" in str(e).lower():
-            raise ImportError("API tests require httpx. Install with: pip install httpx") from e
-        raise
-    from live.database import Database
-    from live import api as api_module
-    # Replace db with test DB
-    api_module.db = Database(TEST_DB)
-    return api_module.app
+ROUTES = ["/", "/health", "/account", "/performance", "/divergence", "/orders", "/reconciliation",
+          "/runs", "/execution-logs", "/trades", "/portfolio-history"]
 
 
-def test_root():
-    """GET / returns message."""
-    from fastapi.testclient import TestClient
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    r = client.get("/")
-    assert r.status_code == 200
-    data = r.json()
-    assert "message" in data
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    database = Database(str(tmp_path / "api.db"))
+    monkeypatch.setattr(api, "db", database)
+    return database
 
 
-def test_portfolio():
-    """GET /portfolio - verify format and keys."""
-    from fastapi.testclient import TestClient
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    r = client.get("/portfolio")
-    assert r.status_code == 200
-    data = r.json()
-    assert "portfolio_value" in data and "cash" in data and "positions" in data
-    assert "timestamp" in data and "strategy" in data
-    assert "live_sync_used" in data
+@pytest.fixture
+def client(db):
+    return TestClient(api.app, raise_server_exceptions=False)
 
 
-def test_trades():
-    """GET /trades and /trades?strategy=Momentum."""
-    from fastapi.testclient import TestClient
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    r = client.get("/trades")
-    assert r.status_code == 200
-    data = r.json()
-    assert "trades" in data
-    assert isinstance(data["trades"], list)
-    r2 = client.get("/trades?strategy=Momentum")
-    assert r2.status_code == 200
-    assert "trades" in r2.json()
+def _snapshot(db, when, value, cash=100.0, positions=None, quality="ok"):
+    db.log_portfolio_snapshot("Momentum", value, cash, positions or {"AAPL": 1}, quality, taken_at=when)
 
 
-def test_portfolio_history():
-    """GET /portfolio-history - chronological order and format."""
-    from fastapi.testclient import TestClient
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    r = client.get("/portfolio-history")
-    assert r.status_code == 200
-    data = r.json()
-    assert "history" in data
-    assert isinstance(data["history"], list)
-    for h in data["history"]:
-        assert "timestamp" in h and "portfolio_value" in h and "positions" in h
-    r2 = client.get("/portfolio-history?strategy=Momentum")
-    assert r2.status_code == 200
+# --------------------------------------------------------------- what it returns
+
+@pytest.mark.parametrize("path", ROUTES)
+def test_every_route_answers_on_an_empty_database(client, path):
+    """A new deployment shows an empty page, not an error."""
+    response = client.get(path)
+    assert response.status_code == (503 if path == "/health" else 200), response.text
+    response.json()
 
 
-def test_performance():
-    """GET /performance - validate metrics shape."""
-    from fastapi.testclient import TestClient
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    r = client.get("/performance")
-    assert r.status_code == 200
-    data = r.json()
-    assert "total_return" in data and "num_trades" in data and "current_value" in data
-    assert isinstance(data["total_return"], (int, float))
-    r2 = client.get("/performance?strategy=MA%20Crossover")
-    assert r2.status_code == 200
+def test_health_is_503_when_failing_and_200_otherwise(client, db):
+    assert client.get("/health").status_code == 503  # the scheduler has never reported
+    db.set_status("account", {"value": 1.0, "cash": 1.0, "positions": []})
+    db.set_status("scheduler", {"first_seen": utc_stamp(), "account_error": None, "failed_reads": 0})
+    response = client.get("/health")
+    assert (response.status_code, response.json()["status"]) == (200, "ok")
 
 
-def test_backtest_results():
-    """GET /backtest-results - empty or list with expected keys."""
-    from fastapi.testclient import TestClient
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    r = client.get("/backtest-results")
-    assert r.status_code == 200
-    data = r.json()
-    assert "results" in data
-    assert isinstance(data["results"], list)
-    r2 = client.get("/backtest-results?ticker=AAPL&strategy=Momentum")
-    assert r2.status_code == 200
+def test_account_is_the_scheduler_s_reading_and_falls_back_to_a_snapshot(client, db):
+    _snapshot(db, "2026-12-22T21:30:00", 110.0, cash=10.0)
+    assert client.get("/account").json()["source"] == "snapshot"
+    db.set_status("account", {"value": 120.0, "cash": 10.0, "positions": []})
+    account = client.get("/account").json()
+    assert (account["source"], account["value"]) == ("broker", 120.0)
+    assert account["as_of"].endswith("Z")
+    assert [h["ticker"] for h in account["holds"]] == ["META"]
 
 
-def test_monte_carlo():
-    """GET /monte-carlo - requires ticker; may return error if no backtest."""
-    from fastapi.testclient import TestClient
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    r = client.get("/monte-carlo?ticker=AAPL&strategy=Momentum&runs=100")
-    # 422 if no backtest results, 200 if results exist
-    assert r.status_code in (200, 422, 500), f"Unexpected status {r.status_code}: {r.text[:200]}"
-    if r.status_code == 200:
-        data = r.json()
-        # 200 can be success (probability_profit, percentiles) or error message body
-        assert isinstance(data, dict)
-    elif r.status_code == 422:
-        assert "detail" in r.json()
+def test_performance_uses_one_value_a_day_and_names_what_it_left_out(client, db):
+    _snapshot(db, "2026-07-02T20:30:00", 100_000.0, cash=40_000.0)
+    _snapshot(db, "2026-07-06T14:00:00", 95_000.0, cash=40_000.0)
+    _snapshot(db, "2026-07-06T20:30:00", 90_000.0, cash=40_000.0)
+    # The July 7 defect: the value is only the cash, and no holdings were returned.
+    _snapshot(db, "2026-07-07T20:30:00", 40_000.0, cash=40_000.0, positions={}, quality=None)
+    _snapshot(db, "2026-07-08T20:30:00", 99_000.0, cash=40_000.0)
+    p = client.get("/performance").json()
+    assert [d["date"] for d in p["curve"]] == ["2026-07-02", "2026-07-06", "2026-07-08"]
+    assert p["return_pct"] == pytest.approx(-1.0)
+    assert p["max_drawdown_pct"] == pytest.approx(-10.0)
+    assert p["excluded_dates"] == ["2026-07-07"]
+    assert len(client.get("/portfolio-history").json()["history"]) == 5, "the raw table hides nothing"
 
 
-def test_available_pairs():
-    """GET /available-pairs/{ticker}."""
-    from fastapi.testclient import TestClient
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    r = client.get("/available-pairs/AAPL")
-    assert r.status_code == 200
-    data = r.json()
-    assert "ticker" in data and "available_pairs" in data
-    assert data["ticker"] == "AAPL"
+def test_orders_show_where_each_part_came_from_and_list_the_untracked(client, db):
+    _snapshot(db, "2026-03-17T17:50:00", 100_000.0)
+    db.log_trade("Momentum", "NVDA", "BUY", 54, price=181.93, order_id="known", status="OrderStatus.ACCEPTED")
+    with connect(db.db_path) as conn:
+        conn.executemany(
+            "INSERT INTO broker_orders VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            [(name, name, symbol, "buy", qty, qty, price, "filled", placed + "T22:00:00Z", filled + "T13:30:00Z", "t")
+             for name, symbol, qty, price, placed, filled in (
+                 ("known", "NVDA", 54, 181.41, "2026-03-17", "2026-03-18"),
+                 ("stray", "BRK/B", 1, 400.0, "2026-04-01", "2026-04-02"),
+                 ("before", "TQQQ", 1, 50.0, "2026-03-01", "2026-03-02"))])
+    conn.close()
+    body = client.get("/orders").json()
+    rows = {r["ticker"]: r for r in body["orders"]}
+    assert body["total"] == 2 and "TQQQ" not in rows, "orders from before the record are not its business"
+    assert rows["NVDA"]["row_source"] is None and rows["NVDA"]["status"] == "accepted"
+    stray = next(r for t, r in rows.items() if t.startswith("BRK"))
+    assert (stray["row_source"], stray["decision_price"], stray["note"]) == ("broker_only", None, "Not explained")
 
 
-def test_pairs():
-    """GET /pairs."""
-    from fastapi.testclient import TestClient
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    r = client.get("/pairs")
-    assert r.status_code == 200
-    assert "pairs" in r.json()
+def test_divergence_is_the_published_study(client):
+    from live.settings import DIVERGENCE_JSON
+    with open(DIVERGENCE_JSON) as f:
+        assert client.get("/divergence").json() == json.load(f)
 
 
-def test_pair_trades():
-    """GET /pair-trades."""
-    from fastapi.testclient import TestClient
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    r = client.get("/pair-trades")
-    assert r.status_code == 200
-    assert "pair_trades" in r.json()
+# -------------------------------------------------------------- what it will not do
+
+def test_every_route_is_read_only():
+    methods = {m for route in api.app.routes for m in getattr(route, "methods", ())}
+    assert methods <= {"GET", "HEAD"}
 
 
-def test_delete_trade_404():
-    """DELETE /trades/99999 -> 404, once past the write gate."""
-    from fastapi.testclient import TestClient
-    from live import api as api_module
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    prev = api_module.API_KEY
-    api_module.API_KEY = "test-key"
-    try:
-        r = client.delete("/trades/99999", headers={"X-API-Key": "test-key"})
-        assert r.status_code == 404
-    finally:
-        api_module.API_KEY = prev
+@pytest.mark.parametrize("method, path", [
+    ("POST", "/run-executor"), ("DELETE", "/trades/1"), ("POST", "/backtest"), ("POST", "/orders")])
+def test_the_old_write_and_compute_routes_are_gone(client, method, path):
+    assert client.request(method, path, json={}).status_code in (404, 405)
 
 
-def test_write_endpoints_default_deny():
-    """With no BACKTRACE_API_KEY set, order placement and deletion are 503, not open."""
-    from fastapi.testclient import TestClient
-    from live import api as api_module
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    prev = api_module.API_KEY
-    api_module.API_KEY = ""
-    try:
-        assert client.delete("/trades/99999").status_code == 503
-        r = client.post("/run-executor", json={"ticker": "AAPL", "strategy": "Momentum"})
-        assert r.status_code == 503, f"unauthenticated order placement returned {r.status_code}"
-    finally:
-        api_module.API_KEY = prev
+def test_the_api_process_never_loads_the_broker_library():
+    """It could not place an order if it were taken over: no client, and no code that makes one."""
+    code = ("import sys, live.api; "
+            "bad = [m for m in sys.modules if m.split('.')[0] in ('alpaca', 'yfinance') "
+            "or m in ('live.executor', 'live.scheduler')]; sys.exit(str(bad) if bad else 0)")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
 
 
-def test_write_endpoints_reject_bad_key():
-    """With a key configured, a missing or wrong X-API-Key is 401."""
-    from fastapi.testclient import TestClient
-    from live import api as api_module
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    prev = api_module.API_KEY
-    api_module.API_KEY = "test-key"
-    try:
-        assert client.delete("/trades/99999").status_code == 401
-        assert client.delete("/trades/99999", headers={"X-API-Key": "wrong"}).status_code == 401
-        r = client.post("/run-executor", json={"ticker": "AAPL"}, headers={"X-API-Key": "wrong"})
-        assert r.status_code == 401
-    finally:
-        api_module.API_KEY = prev
+@pytest.mark.parametrize("query", [
+    "/orders?limit=0", "/orders?limit=100000", "/orders?limit=x", "/runs?limit=-1",
+    "/execution-logs?limit=1001", "/execution-logs?ticker=../../etc/passwd",
+    "/execution-logs?ticker=A'%20OR%201=1--", "/execution-logs?ticker=" + "A" * 50])
+def test_input_out_of_bounds_is_refused(client, query):
+    assert client.get(query).status_code == 422
 
 
-def test_cors_headers():
-    """Verify CORS headers present (OPTIONS or response headers)."""
-    from fastapi.testclient import TestClient
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    r = client.get("/portfolio")
-    # CORS middleware often adds Access-Control-Allow-Origin on response
-    assert r.status_code == 200
-    # Allow-Origin may be * when allow_origins=["*"]
+def test_a_valid_ticker_is_accepted_in_either_case(client, db):
+    db.log_execution("Momentum", "BRK.B", "1", "NO_TRADE", "test")
+    assert len(client.get("/execution-logs?ticker=brk.b").json()["execution_logs"]) == 1
 
 
-def test_backtest_post():
-    """POST /backtest - valid request returns 200 or 422 (e.g. no data)."""
-    from fastapi.testclient import TestClient
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    payload = {
-        "ticker": "AAPL",
-        "start_date": "2024-01-01",
-        "end_date": "2024-06-01",
-        "strategy": "Momentum",
-    }
-    r = client.post("/backtest", json=payload)
-    # 200 if data exists, 422 if no data for range, 500 on other errors
-    assert r.status_code in (200, 422, 500)
-    if r.status_code == 200:
-        data = r.json()
-        assert "total_return" in data or "equity_curve" in data
+def test_an_internal_error_gives_a_reference_and_no_details(client, monkeypatch, caplog):
+    def fail(db):
+        raise RuntimeError("could not open /data/trading.db with key PKSECRET")
+    monkeypatch.setattr(views, "performance", fail)
+    response = client.get("/performance")
+    assert response.status_code == 500
+    assert set(response.json()) == {"detail", "reference"}
+    assert "trading.db" not in response.text and "PKSECRET" not in response.text
+    assert any("PKSECRET" in str(r.exc_info) for r in caplog.records), "the log has the details"
 
 
-def test_live_benchmark():
-    """GET /live-benchmark - returns structure (may have empty curves)."""
-    from fastapi.testclient import TestClient
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    r = client.get("/live-benchmark?time_range=1Y")
-    assert r.status_code == 200
-    data = r.json()
-    assert "live" in data and "live_equity_curve" in data
-    assert "spy" in data or data.get("spy") is None
+def test_only_the_dashboard_s_origin_may_read_it_from_a_browser(client):
+    ours = client.get("/", headers={"Origin": "https://backtrace-alpha.vercel.app"})
+    assert ours.headers["access-control-allow-origin"] == "https://backtrace-alpha.vercel.app"
+    other = client.get("/", headers={"Origin": "https://example.com"})
+    assert "access-control-allow-origin" not in other.headers
 
 
-def test_run_executor_requires_ticker():
-    """POST /run-executor - with a valid key, reaches the handler."""
-    from fastapi.testclient import TestClient
-    from live import api as api_module
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    prev = api_module.API_KEY
-    api_module.API_KEY = "test-key"
-    try:
-        r = client.post(
-            "/run-executor",
-            json={"ticker": "AAPL", "strategy": "Momentum"},
-            headers={"X-API-Key": "test-key"},
-        )
-        # 200 if ran, 400 if missing Alpaca keys (ValueError), 500 on other.
-        # Anything but 401/503 proves the gate let an authenticated caller past.
-        assert r.status_code in (200, 400, 500), r.status_code
-    finally:
-        api_module.API_KEY = prev
-
-
-def test_positions_detail():
-    """GET /positions-detail - returns structure."""
-    from fastapi.testclient import TestClient
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    r = client.get("/positions-detail")
-    assert r.status_code == 200
-    data = r.json()
-    assert "positions" in data and "portfolio_value" in data
-
-
-def test_divergence_analysis_no_backtest():
-    """GET /divergence-analysis returns 422 when no saved backtest for ticker/strategy."""
-    from fastapi.testclient import TestClient
-    app = get_app_with_test_db()
-    client = TestClient(app)
-    # A ticker no other test backtests: they share one database, and AAPL has a
-    # saved run by now when the whole file is executed.
-    r = client.get("/divergence-analysis?ticker=ZZZZ&strategy=Momentum")
-    assert r.status_code == 422
+def test_responses_are_not_sniffed_and_live_ones_not_cached(client):
+    assert client.get("/account").headers["x-content-type-options"] == "nosniff"
+    assert client.get("/account").headers["cache-control"] == "no-store"
+    assert "max-age" in client.get("/divergence").headers["cache-control"]

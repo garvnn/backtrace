@@ -1,107 +1,229 @@
 """
-Scheduler verification: timezone (US/Eastern), cron (4:30 PM weekdays),
-test job trigger, logging, error handling, weekends/holidays.
-Requires: pip install -r requirements.txt (APScheduler, pytz).
+The daily run end to end against a fake broker, and what is recorded when it goes wrong.
 """
 
-import os
-import sys
-from datetime import datetime
-import tempfile
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
-LIVE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "live")
+import pandas as pd
+import pytest
 
-try:
-    from apscheduler.schedulers.blocking import BlockingScheduler
+from live import heartbeat, scheduler
+from live.database import Database
+from tests.fake_broker import FakeBroker, api_error
+
+NY = ZoneInfo("America/New_York")
+
+
+@pytest.fixture
+def service(tmp_path, monkeypatch):
+    """(db, broker) with every executor wired to them and a rising price for each ticker."""
+    db, broker = Database(str(tmp_path / "service.db")), FakeBroker()
+    bars = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "volume": 1e6,
+                         "close": [50 + i * 0.25 for i in range(200)] + [100.0]},
+                        index=pd.date_range("2026-01-01", periods=201, freq="B", name="timestamp"))
+    data = SimpleNamespace(get_stock_bars=lambda request: SimpleNamespace(df=bars))
+    monkeypatch.setenv("ALPACA_API_KEY", "test")
+    monkeypatch.setenv("ALPACA_SECRET_KEY", "test")
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    monkeypatch.setattr("live.executor.TradingClient", lambda *a, **k: broker)
+    monkeypatch.setattr("live.executor.StockHistoricalDataClient", lambda *a, **k: data)
+    monkeypatch.setattr("live.executor.DB_PATH", db.db_path)
+    monkeypatch.setattr(scheduler, "DB_PATH", db.db_path)
+    return db, broker
+
+
+def test_a_clean_run_trades_snapshots_checks_and_says_so(service):
+    db, broker = service
+    assert scheduler.run_daily_strategy() == "completed"
+    # $100,000 of cash, $10,000 a position; META is on hold.
+    assert sorted(o.symbol for o in broker.orders) == sorted(set(scheduler.TOP_10_SPY) - {"META"})
+    assert len(db.get_portfolio_history()) == 1
+    assert {t["ticker"] for t in db.get_all_trades()} == {o.symbol for o in broker.orders}
+    run, = db.get_runs()
+    assert (run["status"], run["problems"], run["trigger"]) == ("completed", [], "scheduled")
+    assert run["session_date"] == str(datetime.now(NY).date())
+
+
+def test_the_record_explains_the_account_after_orders_fill(service):
+    """Two evenings with a morning between, through the real sync and account check."""
+    db, broker = service
+    scheduler.run_daily_strategy()
+    for order in list(broker.orders):
+        broker.fill(order)
+    assert scheduler.run_daily_strategy("manual") == "completed"
+    assert all(t["filled_avg_price"] == 100.0 and t["status"] == "filled" for t in db.get_all_trades())
+    report = db.get_status("reconciliation")["payload"]
+    assert (report["orders"], report["orders_matching"], report["cash_difference"]) == (9, 9, 0)
+    assert report["mismatched_dates"] == [] and report["untracked"] == []
+
+
+def test_an_order_nobody_recorded_is_reported_the_same_evening(service):
+    from alpaca.trading.enums import OrderSide
+    db, broker = service
+    scheduler.run_daily_strategy()
+    broker.fill(broker.submit_order(SimpleNamespace(
+        client_order_id="by-hand", symbol="KO", side=OrderSide.BUY, qty=3)))
+    assert scheduler.run_daily_strategy("manual") == "completed_with_problems"
+    assert "3 KO" in " ".join(db.get_runs()[0]["problems"])
+
+
+def test_buys_never_exceed_the_cash(service):
+    db, broker = service
+    broker.cash = 25_000
+    scheduler.run_daily_strategy()
+    assert sum(float(o.qty) * broker.price for o in broker.orders) <= 25_000
+
+
+def test_running_twice_places_nothing_new(service):
+    db, broker = service
+    scheduler.run_daily_strategy()
+    first = len(broker.orders)
+    scheduler.run_daily_strategy("manual")
+    assert len(broker.orders) == first
+
+
+def test_one_ticker_failing_is_recorded_and_the_rest_go_on(service):
+    db, broker = service
+    broker.submit_faults = [("before", api_error(403, "insufficient buying power"))]
+    assert scheduler.run_daily_strategy() == "completed_with_problems"
+    assert len(broker.orders) == 8
+    assert "AAPL not traded" in db.get_runs()[0]["problems"][0]
+
+
+def test_an_empty_position_list_stops_trading_and_the_snapshot_and_is_recorded(service):
+    """July 7, the whole evening."""
+    db, broker = service
+    broker.positions = {"AAPL": 36, "UNH": 28}
+    db.log_portfolio_snapshot("Momentum", 1, 1, {"AAPL": 36.0, "UNH": 28.0})
+    broker.position_reads = [{}] * 100
+    assert scheduler.run_daily_strategy() == "completed_with_problems"
+    assert not {"AAPL", "UNH"} & {o.symbol for o in broker.orders}
+    assert len(db.get_portfolio_history()) == 1
+    problems = " ".join(db.get_runs()[0]["problems"])
+    assert "AAPL not traded" in problems and "UNH not traded" in problems and "Snapshot refused" in problems
+
+
+def test_a_failed_broker_sync_is_recorded(service, monkeypatch):
+    db, broker = service
+    monkeypatch.setattr("live.broker_sync.sync", lambda *a, **k: 1 / 0)
+    assert scheduler.run_daily_strategy() == "completed_with_problems"
+    assert "Broker sync failed" in db.get_runs()[0]["problems"][0]
+
+
+def test_an_unexpected_crash_is_recorded_as_a_failed_run(service, monkeypatch):
+    db, _ = service
+    monkeypatch.setattr("live.executor.TradingClient", lambda *a, **k: 1 / 0)
+    assert scheduler.run_daily_strategy() == "failed"
+    run, = db.get_runs()
+    assert run["status"] == "failed" and "ZeroDivisionError" in run["problems"][0]
+
+
+def test_a_holiday_is_recorded_and_nothing_is_traded(service):
+    db, broker = service
+    broker.closed_dates = {str(datetime.now(NY).date())}
+    assert scheduler.run_daily_strategy() == "market_closed"
+    assert broker.orders == [] and db.get_portfolio_history() == []
+
+
+# --------------------------------------------------------------- while it was not running
+
+def seen(db, when):
+    db.set_status("scheduler", {"first_seen": when.astimezone(timezone.utc).replace(tzinfo=None).isoformat()})
+
+
+def run_on(db, day, hour=16, minute=30, status="completed", trigger="scheduled"):
+    import sqlite3
+    run_id = db.start_run(day, trigger)
+    db.finish_run(run_id, status)
+    started = datetime(day.year, day.month, day.day, hour, minute, 1, tzinfo=NY)
+    conn = sqlite3.connect(db.db_path)
+    conn.execute("UPDATE scheduler_runs SET started_at=? WHERE id=?",
+                 (started.astimezone(timezone.utc).replace(tzinfo=None).isoformat(), run_id))
+    conn.commit()
+    conn.close()
+
+
+FRI, MON, TUE = date(2026, 12, 4), date(2026, 12, 7), date(2026, 12, 8)
+TUE_EVENING = datetime(2026, 12, 8, 18, 0, tzinfo=NY)
+
+
+def statuses(db):
+    return {r["session_date"]: r["status"] for r in db.get_runs()}
+
+
+def test_sessions_without_a_run_are_recorded_as_missed(service):
+    db, broker = service
+    seen(db, datetime(2026, 12, 1, 9, 0, tzinfo=NY))
+    for day in (date(2026, 12, 1), date(2026, 12, 2), date(2026, 12, 3), FRI):
+        run_on(db, day)
+    broker.closed_dates = {str(MON)}  # a holiday, and the weekend, are not missed
+    assert scheduler.note_missed_runs(db, broker, TUE_EVENING) is None
+    assert statuses(db)[str(TUE)] == "missed" and str(MON) not in statuses(db) and len(statuses(db)) == 5
+    scheduler.note_missed_runs(db, broker, TUE_EVENING)
+    assert len(db.get_runs()) == 5  # said once
+
+
+def test_a_manual_run_that_morning_does_not_hide_a_missed_evening(service):
+    db, broker = service
+    seen(db, datetime(2026, 12, 8, 8, 0, tzinfo=NY))
+    run_on(db, TUE, hour=8, trigger="manual")
+    scheduler.note_missed_runs(db, broker, TUE_EVENING)
+    assert db.get_runs()[0]["status"] == "missed"
+
+
+def test_a_new_service_has_missed_nothing(service):
+    db, broker = service
+    seen(db, TUE_EVENING)
+    scheduler.note_missed_runs(db, broker, TUE_EVENING + timedelta(minutes=1))
+    assert db.get_runs() == []
+
+
+@pytest.mark.parametrize("enabled, expected", [("", None), ("1", TUE)])
+def test_todays_run_is_made_up_only_if_asked_to_and_only_once(service, monkeypatch, enabled, expected):
+    db, broker = service
+    monkeypatch.setenv("CATCH_UP_MISSED_RUN", enabled)
+    seen(db, datetime(2026, 12, 8, 9, 0, tzinfo=NY))
+    assert scheduler.note_missed_runs(db, broker, TUE_EVENING) == expected
+    run_on(db, TUE, hour=18, status="failed", trigger="catch_up")
+    assert scheduler.note_missed_runs(db, broker, TUE_EVENING) is None
+
+
+def test_a_run_cut_short_by_a_crash_is_marked_failed_at_the_next_start(service):
+    db, broker = service
+    db.start_run(datetime.now(NY).date(), "scheduled")
+    scheduler.start_up(db, broker)
+    run = db.get_runs()[-1]
+    assert run["status"] == "failed" and "stopped before" in run["problems"][0]
+    assert db.get_status("scheduler") and db.get_status("account")
+
+
+# ------------------------------------------------------------------------------ heartbeat
+
+def test_a_heartbeat_publishes_the_account(service):
+    db, broker = service
+    broker.positions = {"AAPL": 10}
+    heartbeat.beat(broker, db)
+    account = db.get_status("account")["payload"]
+    assert account["value"] == 101_000 and account["positions"][0]["ticker"] == "AAPL"
+
+
+def test_a_bad_account_reading_is_reported_and_the_last_good_one_kept(service):
+    db, broker = service
+    broker.positions = {"AAPL": 10}
+    db.log_portfolio_snapshot("Momentum", 101_000, 100_000, {"AAPL": 10.0})
+    heartbeat.beat(broker, db)
+    broker.position_reads = [{}, {}]
+    for _ in range(2):
+        report = heartbeat.beat(broker, db)
+    assert report["failed_reads"] == 2 and "AAPL" not in str(report["first_seen"])
+    assert db.get_status("account")["payload"]["value"] == 101_000
+    assert heartbeat.beat(broker, db)["failed_reads"] == 0
+
+
+def test_the_timer_runs_on_weekdays_at_1630_new_york():
     from apscheduler.triggers.cron import CronTrigger
-    HAS_APSCHEDULER = True
-except ImportError:
-    HAS_APSCHEDULER = False
-
-
-def test_timezone_and_cron():
-    """Verify scheduler uses America/New_York and 4:30 PM Mon-Fri."""
-    if not HAS_APSCHEDULER:
-        raise ImportError("APScheduler not installed; run: pip install -r requirements.txt")
-    # Build same trigger as scheduler.py
-    from live import scheduler as sched_mod  # noqa: F401
-    trigger = CronTrigger(
-        day_of_week="mon-fri",
-        hour=16,
-        minute=30,
-        timezone="America/New_York",
-    )
-    assert trigger.timezone.key == "America/New_York"
-    # Next run would be weekday 4:30 PM ET
-    next_run = trigger.get_next_fire_time(None, datetime.now(trigger.timezone))
-    assert next_run is not None
-    assert next_run.hour == 16 and next_run.minute == 30
-
-
-def test_scheduler_logging():
-    """Verify logger is created and writes to scheduler.log."""
-    if not HAS_APSCHEDULER:
-        raise ImportError("APScheduler not installed")
-    log_file = os.path.join(LIVE_DIR, "scheduler.log")
-    # Scheduler module creates logger on _get_logger()
-    from live import scheduler as sched_mod
-    log = sched_mod._get_logger()
-    assert log is not None
-    assert log.name == "backtrace_scheduler"
-    # Check file handler exists
-    handlers = [h for h in log.handlers if getattr(h, "baseFilename", None)]
-    assert any(log_file in getattr(h, "baseFilename", "") for h in log.handlers if hasattr(h, "baseFilename"))
-
-
-def test_test_job_runs():
-    """The test job builds one executor, runs it once, and takes one snapshot."""
-    from unittest.mock import patch
-    with patch("live.executor.StrategyExecutor") as MockExec:
-        from live.scheduler import run_test_job
-        run_test_job()
-    assert MockExec.call_count == 1
-    assert MockExec.return_value.run.call_count == 1
-
-
-def test_error_handling_doesnt_crash():
-    """One ticker failing does not stop the others, or the snapshot at the end."""
-    from unittest.mock import MagicMock, patch
-    ran = []
-
-    def build(strategy, ticker, **kwargs):
-        ex = MagicMock()
-        ex.trading_client.get_account.return_value.cash = "1000"
-
-        def run():
-            ran.append(ticker)
-            if ticker == "T1":
-                raise RuntimeError("simulated API failure")
-        ex.run.side_effect = run
-        built.append(ex)
-        return ex
-
-    built = []
-    with patch("live.scheduler.TOP_10_SPY", ["T1", "T2"]), \
-            patch("live.executor.StrategyExecutor", side_effect=build), \
-            patch("live.market_calendar.describe_session",
-                  return_value={"status": "open", "date": "2026-07-06"}), \
-            patch("live.broker_sync.sync"), patch("live.order_intents.recover_intents"):
-        from live.scheduler import run_daily_strategy
-        run_daily_strategy()
-    assert ran == ["T1", "T2"]
-    assert sum(ex.log_portfolio_snapshot.call_count for ex in built) == 1
-
-
-def test_weekdays_only():
-    """Cron day_of_week mon-fri means weekends are skipped."""
-    if not HAS_APSCHEDULER:
-        raise ImportError("APScheduler not installed")
-    import pytz
-    tz = pytz.timezone("America/New_York")
-    trigger = CronTrigger(day_of_week="mon-fri", hour=16, minute=30, timezone="America/New_York")
-    # Saturday 12:00 ET -> next fire should be Monday 4:30 PM
-    from datetime import datetime
-    sat = tz.localize(datetime(2025, 3, 15, 12, 0, 0))  # Saturday
-    next_fire = trigger.get_next_fire_time(None, sat)
-    assert next_fire is not None
-    assert next_fire.weekday() < 5  # Monday=0 .. Friday=4
+    trigger = CronTrigger(day_of_week="mon-fri", hour=16, minute=30, timezone=NY)
+    fires = trigger.get_next_fire_time(None, datetime(2026, 12, 5, 12, tzinfo=NY))
+    assert (fires.date(), fires.hour, fires.minute) == (MON, 16, 30)

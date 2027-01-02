@@ -22,10 +22,10 @@ Rules:
 """
 
 import json
-import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from analytics.reconciliation import CASH_ACTIVITY_TYPES, norm_side, norm_symbol, parse_ts
+from live.migrations import connect
 
 # Alpaca history before this predates the recorded track record (the first
 # snapshot is 2026-03-17); it is mirrored too, so the account is complete.
@@ -84,8 +84,7 @@ def fetch_activities(client, since=SYNC_SINCE):
 
 def read_state(db_path):
     """What plan_sync needs from the database, as plain dicts."""
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
+    conn = connect(db_path)
     try:
         trades = [dict(r) for r in conn.execute(
             "SELECT id, timestamp, strategy, ticker, side, qty, price, order_id, status, "
@@ -241,7 +240,7 @@ def apply_sync(db_path, plan, now=None):
     it is replaced by the status the order ended with.
     """
     now = now or datetime.now(timezone.utc).isoformat()
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     try:
         cur = conn.cursor()
         for r in plan["broker_orders"]:
@@ -309,7 +308,7 @@ def apply_sync(db_path, plan, now=None):
 # --------------------------------------------------------------------------- safety
 
 def last_signals(trades, strategy="Momentum"):
-    """{ticker: 'BUY'|'SELL'} from the latest trade per ticker, as the executor reads it."""
+    """{ticker: 'BUY'|'SELL'} from the latest trade per ticker."""
     latest = {}
     for t in sorted(trades, key=lambda t: parse_ts(t["timestamp"])):
         if t["strategy"] == strategy:
@@ -321,9 +320,9 @@ def signal_changes(trades, plan, strategy="Momentum"):
     """
     Tickers whose last executed signal would change after the plan's restores.
 
-    The executor reads the latest trades row per ticker to decide whether a signal
-    is new. A restored row that became the latest one would change tomorrow's
-    decision, so sync() refuses to apply such a plan.
+    The executor decides from the broker's positions now, so this no longer changes an
+    order by itself. It would under any version before January 2027, which read the latest
+    trades row instead, and a rollback goes back to one.
     """
     before = last_signals(trades, strategy)
     after = last_signals(trades + [dict(r, id=None) for r in plan["restores"]], strategy)
@@ -333,8 +332,9 @@ def signal_changes(trades, plan, strategy="Momentum"):
 def hold_signal_changing_restores(trades, plan, allow=()):
     """
     Remove restores that would change a ticker's last executed signal, unless the
-    ticker is in `allow`. Returns (plan, held). Such a restore changes what the
-    executor does next, which is a trading decision, so the sync never makes it alone.
+    ticker is in `allow`. Returns (plan, held). Such a restore can change what an older
+    version would trade next, and that is a person's decision. META's is the one held:
+    see live/holds.py.
     """
     flips = signal_changes(trades, plan)
     held_tickers = {t for t in flips if t not in {norm_symbol(a) for a in allow}}
@@ -358,8 +358,8 @@ def sync(db_path, client, apply=True, allow_signal_change=(), log=print):
         trades, plan_sync(trades, logs, known, orders, activities), allow_signal_change)
     log(f"Broker sync plan: {plan_counts(plan)}")
     for r in held:
-        log(f"HELD restore {r['side']} {r['ticker']} order {r['order_id']}: it would change the "
-            f"executor's last signal for {r['ticker']}. Apply by hand if intended.")
+        log(f"Restore held: {r['side']} {r['ticker']}, order {r['order_id']}. It would change the last "
+            f"recorded signal for {r['ticker']}, which needs a person's decision.")
     if apply:
         apply_sync(db_path, plan)
     return plan, held

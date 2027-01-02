@@ -120,12 +120,11 @@ def test_original_values_are_never_overwritten(db):
     t = trades_by_id(db)
     # trade 2 already had its fill; the sync must not rewrite it or claim it.
     assert t[2]["filled_avg_price"] == 104.0 and t[2]["fill_source"] is None
-    # A value written between planning and applying is left alone.
+
+
+def test_a_value_written_between_planning_and_applying_is_left_alone(db):
     _, plan = plan_for(db)
     conn = sqlite3.connect(db)
-    conn.execute("UPDATE trades SET filled_avg_price = NULL, filled_at = NULL WHERE id = 1")
-    conn.commit()
-    _, plan = plan_for(db)
     conn.execute("UPDATE trades SET filled_avg_price = 99.0 WHERE id = 1")
     conn.commit()
     conn.close()

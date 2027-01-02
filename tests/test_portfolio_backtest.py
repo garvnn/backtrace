@@ -78,7 +78,7 @@ def test_equity_changes_only_by_price_moves_costs_and_dividends():
     m = market(opens, closes, sig, div)
     run = run_portfolio(m, DAYS[0], 30_000, {"A": 10}, Scenario(commission=0.001, sizing=POLICY))
     held, pnl = run.positions, 0.0
-    for prev, day in zip(DAYS, DAYS[1:]):
+    for prev, day in zip(DAYS, DAYS[1:], strict=False):
         before, after = held.loc[prev], held.loc[day]
         pnl += (before * (m.opens.loc[day] - m.closes.loc[prev])).sum()
         pnl += (after * (m.closes.loc[day] - m.opens.loc[day])).sum()

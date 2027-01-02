@@ -32,6 +32,7 @@ lockstep and re-create the burst that caused the problem.
 
 from __future__ import annotations
 
+import logging
 import random
 import time
 
@@ -50,6 +51,8 @@ DEFAULT_BASE_DELAY_SECONDS = 1.0
 
 #: Ceiling on any single sleep.
 MAX_DELAY_SECONDS = 30.0
+
+log = logging.getLogger(__name__)
 
 RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 
@@ -147,7 +150,7 @@ def with_retry(
             if on_retry is not None:
                 on_retry(attempt, exc, delay)
             else:
-                print(message)
+                log.warning(message)
             if delay:
                 sleep(delay)
     # Unreachable: the loop either returns or raises.

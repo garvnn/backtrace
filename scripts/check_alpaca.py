@@ -5,25 +5,16 @@ Read-only — places no orders. Run from the project root:
     python -m scripts.check_alpaca
 """
 
-import os
 import sys
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LIVE_DIR = os.path.join(PROJECT_ROOT, "live")
-
-from dotenv import load_dotenv
-
-load_dotenv(os.path.join(LIVE_DIR, ".env"))
+from live.settings import alpaca_keys
 
 
 def main():
-    api_key = os.getenv("ALPACA_API_KEY")
-    secret_key = os.getenv("ALPACA_SECRET_KEY")
-    if not api_key or not secret_key:
-        print(
-            "Missing Alpaca keys. Create live/.env with ALPACA_API_KEY and ALPACA_SECRET_KEY\n"
-            "(paper keys: https://app.alpaca.markets/paper/dashboard/apis)"
-        )
+    try:
+        api_key, secret_key = alpaca_keys()
+    except ValueError as exc:
+        print(exc)
         return 1
 
     from alpaca.trading.client import TradingClient
@@ -35,7 +26,6 @@ def main():
     print("=" * 52)
     print("ALPACA PAPER ACCOUNT")
     print("=" * 52)
-    print(f"Account number:   {account.account_number}")
     print(f"Status:           {account.status}")
     print(f"Portfolio value:  ${float(account.portfolio_value):,.2f}")
     print(f"Equity:           ${float(account.equity):,.2f}")

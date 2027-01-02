@@ -7,14 +7,14 @@ to simulate realistic paths (avoids iid resampling which can produce unrealistic
 
 
 import numpy as np
-import pandas as pd
 
 # Block size for block bootstrap (consecutive days); preserves return autocorrelation
 # and avoids unrealistic sequences (e.g. many copies of the best day).
 DEFAULT_BLOCK_DAYS = 20
 
 
-def run_monte_carlo(portfolio_values, num_simulations=10000, initial_capital=100000, block_days=DEFAULT_BLOCK_DAYS):
+def run_monte_carlo(portfolio_values, num_simulations=10000, initial_capital=100000, block_days=DEFAULT_BLOCK_DAYS,
+                    seed=0):
     """
     Block-bootstrap daily percentage returns to simulate possible outcomes.
 
@@ -26,11 +26,12 @@ def run_monte_carlo(portfolio_values, num_simulations=10000, initial_capital=100
         num_simulations: Number of simulation runs
         initial_capital: Starting portfolio value
         block_days: Block size for block bootstrap (default 20 trading days)
+        seed: The same seed gives the same answer
 
     Returns:
         Dict with percentiles, probability_profit, histogram_data, mean, std.
         If there are too few returns to bootstrap, returns dict with
-        error key for the API to handle.
+        error key for the caller to handle.
     """
     if portfolio_values is None or len(portfolio_values) < 2:
         return {"error": "Equity curve has too few points for Monte Carlo (need at least 2)."}
@@ -60,7 +61,7 @@ def run_monte_carlo(portfolio_values, num_simulations=10000, initial_capital=100
     blocks = np.array(blocks)
 
     final_values = []
-    rng = np.random.default_rng()
+    rng = np.random.default_rng(seed)
     for _ in range(num_simulations):
         # Block bootstrap: sample blocks with replacement, then concatenate to ~num_returns
         chosen = rng.integers(0, len(blocks), size=num_blocks)
