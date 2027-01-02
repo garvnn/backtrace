@@ -6,6 +6,7 @@ there is nothing here to authenticate. Orders are placed by live/scheduler.py al
 """
 
 import logging
+import os
 import uuid
 from typing import Annotated
 
@@ -62,7 +63,7 @@ async def response_headers(request: Request, call_next):
 
 @app.get("/")
 def root():
-    return {"service": "BackTrace", "trading": "paper only", "docs": "/docs"}
+    return {"service": "BackTrace", "trading": "paper only", "docs": "/docs", "started_by": os.getenv("STARTED_BY")}
 
 
 @app.get("/health")

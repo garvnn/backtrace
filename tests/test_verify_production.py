@@ -16,6 +16,7 @@ def deployed(tmp_path, monkeypatch):
     """A working service, and the export of its records taken before the deploy."""
     db = Database(str(tmp_path / "service.db"))
     monkeypatch.setattr(api, "db", db)
+    monkeypatch.setenv("STARTED_BY", "start.sh")
     db.set_status("account", {"value": 1.0, "cash": 1.0, "positions": []})
     db.set_status("scheduler", {"first_seen": utc_stamp(), "account_error": None, "failed_reads": 0})
     db.log_trade("Momentum", "AAPL", "BUY", 1, price=100.0, order_id="a")
@@ -64,6 +65,12 @@ def test_a_missing_record_fails(deployed, monkeypatch, name):
     lost = export[name][0]
     export[name].append({**lost, "id": 999, "timestamp": "2026-01-01T00:00:00"})
     assert "Changed" in _failures(monkeypatch, export)[0]
+
+
+def test_an_old_start_command_fails(deployed, monkeypatch):
+    """It is set by hand on the host, and the site looks the same without it."""
+    monkeypatch.delenv("STARTED_BY")
+    assert "start command has to be changed" in _failures(monkeypatch, deployed[1])[0]
 
 
 def test_a_dead_scheduler_fails(deployed, monkeypatch):

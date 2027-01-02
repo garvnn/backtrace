@@ -19,7 +19,7 @@ finished when it answers three questions and keeps answering them unattended:
 | 6 | A stopped scheduler, failed run or missed run is visible without reading logs | Met locally |
 | 7 | The public API cannot write, trade or start heavy work, and holds no keys | Met locally |
 | 8 | The dashboard answers the three questions and never shows a failed request as a number | Met locally |
-| 9 | CI passes on GitHub | Not yet run |
+| 9 | CI passes on GitHub | Met |
 | 10 | Production runs this version, and passes `verify_production` after a real 16:30 run | Needs approval |
 | 11 | Five sessions in a row with no unexplained order or holding | After 10 |
 

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def test_the_scheduler_is_restarted_and_the_api_gets_no_keys(tmp_path):
     for name, body in {
         "python": f'echo "$ALPACA_API_KEY" >> {tmp_path}/scheduler.txt; exit 1',
-        "uvicorn": f'echo "[$ALPACA_API_KEY$ALPACA_SECRET_KEY] $*" > {tmp_path}/api.txt; exec sleep 30',
+        "uvicorn": f'echo "[$ALPACA_API_KEY$ALPACA_SECRET_KEY] $* $STARTED_BY" > {tmp_path}/api.txt; exec sleep 30',
     }.items():
         stub = tmp_path / name
         stub.write_text(f"#!/bin/sh\n{body}\n")
@@ -30,7 +30,7 @@ def test_the_scheduler_is_restarted_and_the_api_gets_no_keys(tmp_path):
             time.sleep(0.02)
         assert scheduler.read_text().count("key") >= 3, "started, stopped, and started again"
         assert api.read_text().startswith("[] live.api:app"), api.read_text()
-        assert "--port 1234" in api.read_text()
+        assert "--port 1234" in api.read_text() and api.read_text().strip().endswith("start.sh")
     finally:
         os.killpg(started.pid, signal.SIGKILL)
         started.wait()

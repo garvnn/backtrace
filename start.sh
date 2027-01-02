@@ -12,5 +12,6 @@
   done
 ) &
 
-exec env -u ALPACA_API_KEY -u ALPACA_SECRET_KEY \
+# STARTED_BY is how scripts/verify_production.py can tell that the host really runs this file.
+exec env -u ALPACA_API_KEY -u ALPACA_SECRET_KEY STARTED_BY=start.sh \
   uvicorn live.api:app --host 0.0.0.0 --port "${PORT:-8000}" --no-access-log

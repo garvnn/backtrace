@@ -44,6 +44,10 @@ def verify(api, export):
     methods = {m for path in (schema or {}).get("paths", {}).values() for m in path}
     check(methods == {"get"}, f"every route is read-only ({', '.join(sorted(methods)) or 'none found'})")
 
+    started_by = (read(f"{api}/")[1] or {}).get("started_by")
+    check(started_by == "start.sh", "the host runs start.sh, which restarts the scheduler and keeps the broker keys "
+          "from the API" + ("" if started_by else ". Its start command has to be changed: docs/deployment.md"))
+
     status, health = read(f"{api}/health")
     check(status == 200 and health and health["status"] == "ok", f"/health answers {status}, "
           + ("; ".join(f"{c['name']} {c['status']}: {c['detail']}" for c in health["checks"])

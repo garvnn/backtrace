@@ -51,9 +51,37 @@ the run then happens late the same evening. It is off because it changes when or
 
 From then on the database itself refuses to delete a record or overwrite a recorded value.
 
+### Settings outside this repository
+
+**Railway, one change.** Set the service's start command to this, before merging:
+
+```bash
+if [ -f start.sh ]; then exec sh start.sh; else python -m live.scheduler & exec uvicorn live.api:app --host 0.0.0.0 --port $PORT; fi
+```
+
+It has been tried with both versions, so it also works after a rollback. If it is left as it was, this version
+still starts, but a scheduler that crashes stays down and the public API is given the broker keys.
+It has to be set by hand: Railway stopped reading `railway.json` on January 1, 2027.
+
+| Variable | Value |
+|---|---|
+| `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` | Unchanged. Paper keys |
+| `DB_PATH` | Unchanged. `/data/trading.db` |
+| `CATCH_UP_MISSED_RUN` | Leave it unset. 1 would place a missed run's orders late |
+| `ALLOWED_ORIGINS` | Leave it unset. The dashboard's address is the default |
+| `BACKTRACE_API_KEY` | No longer read. Can be deleted after the release |
+
+If a healthcheck path is set, it must be `/`. With `/health`, Railway would refuse or restart the service
+whenever a run had been missed, which is when a fix has to be deployable.
+
+**Vercel, nothing.** `frontend/vercel.json` sets the framework, the output folder and the security headers.
+
+**GitHub, one thing to check.** Alerts are sent by GitHub as emails about failed workflows. In your GitHub
+notification settings, under Actions, email has to be on.
+
 ### Steps
 
-Times are New York. Merge while the market is closed, and **not within an hour of 16:30**: the service keeps
+Times are New York. Do this while the market is closed, and **not within an hour of 16:30**: the service keeps
 its own list of runs only from its first start, so a run skipped during that first start would not be reported.
 
 1. Save the current records, and rehearse the upgrade on a copy of them:
@@ -63,31 +91,40 @@ its own list of runs only from its first start, so a run skipped during that fir
    ```bash
    python -m scripts.rehearse_deploy --deployed origin/main
    ```
-2. Push the branches and open the pull request. Wait for CI and the Vercel preview. The preview will report
-   that it cannot load data, because it is calling the old API.
-3. Merge. Railway and Vercel both deploy. No order is placed before the next 16:30 run.
-4. Check it, read-only:
+2. In Railway, open the service's **Backups** tab and take a manual backup of the volume. Then change the start
+   command as above, deploy, and check that the site still loads. This is still the old version.
+3. Merge. Railway and Vercel both deploy. Railway stops the old version before it starts the new one, so the
+   site is down for a minute or two. No order is placed before the next 16:30 run.
+4. To see that alerts reach you, run the **Production health** workflow on GitHub straight after merging. Until
+   the new version is up it must fail, and you should get an email. Run it again later: it must pass.
+5. Check production, read-only:
    ```bash
    python -m scripts.verify_production
    ```
-5. After the next 16:30 run, run the same check again. Then look at **Execution & data**: the run should be
-   listed as completed, and the records should explain every day but July 7.
-
-Nothing needs changing in Railway. `railway.json` replaces the start command set in its dashboard; **leave
-that setting in place**, because a rollback uses it. `BACKTRACE_API_KEY` is no longer read and can be removed.
+6. After the next 16:30 run, do the same again. Then look at **Execution & data**: the run should be listed as
+   completed, and the records should explain every day but July 7.
 
 ### Rolling back
 
-Roll back if step 4 or 5 fails and the cause is not obvious, or if a run places an order you cannot explain.
+Roll back if any of these is true and the cause is not obvious within a few minutes:
 
-1. In Railway, open the service's deployments and redeploy the previous one. In Vercel, promote the
-   previous deployment. To make it permanent, revert the merge on `main`.
-2. **Leave the database alone.** The old code works on the upgraded file, which has been rehearsed. Its
+- the site or `/health` does not answer ten minutes after the merge;
+- `verify_production` reports a changed or missing record;
+- the scheduler keeps restarting, or the account cannot be read;
+- a run places an order you cannot explain, buys META, or buys something already held.
+
+If it is close to 16:30 and you are unsure, stop the service. A missed run does less harm than a wrong one.
+
+1. In Railway, open the three dots beside the previous deployment and choose **Rollback**. It brings back the old
+   image and variables. The option disappears after a few days, depending on the plan; after that, redeploy the
+   old commit. Do not rely on Railway to bring the old version back by itself when a deployment fails.
+2. In Vercel, promote the previous deployment. To make both permanent, revert the merge on `main`.
+3. **Leave the database alone.** The old code works on the upgraded file, which has been rehearsed. Its
    delete button will fail, because the database now refuses.
-3. Treat it as temporary: the old code has no protection against another July 7.
+4. Treat it as temporary: the old code has no protection against another July 7.
 
-`trading.db.v0.bak` is for a damaged file only. Restoring it loses every snapshot and decision since the
-upgrade. Fills, dividends and fees can be fetched from Alpaca again.
+`trading.db.v0.bak` and the Railway backup are for a damaged file only. Restoring either loses every snapshot and
+decision since it was made. Fills, dividends and fees can be fetched from Alpaca again.
 
 ## Running it
 
@@ -100,5 +137,5 @@ upgrade. Fills, dividends and fees can be fetched from Alpaca again.
 | Do the keys and prices work? | `python -m scripts.check_alpaca` |
 | Run by hand | `python -m live.scheduler --once`. **Places paper orders.** Refuses while the market is open |
 
-The API process is started without the broker keys and does not use them. It still shares a container with
+`start.sh` starts the API without the broker keys, and the API does not use them. It still shares a container with
 the scheduler, so this limits mistakes, not someone who already controls the container.
