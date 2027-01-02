@@ -83,4 +83,4 @@ def interval(sums, level=0.95):
     """Percentile interval for each column of block_bootstrap_sums."""
     tail = (1 - level) / 2 * 100
     return [(float(lo), float(hi)) for lo, hi in
-            zip(*np.percentile(sums, [tail, 100 - tail], axis=0))]
+            zip(*np.percentile(sums, [tail, 100 - tail], axis=0), strict=True)]

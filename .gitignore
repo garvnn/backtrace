@@ -4,10 +4,14 @@ live/.env
 
 # Local state
 *.db
+*.db-wal
+*.db-shm
+*.bak
 *.log
 
 # Virtual environment
 venv/
+.venv/
 env/
 
 # Python cache
@@ -22,6 +26,7 @@ data/cache/
 # Results
 results/
 *.png
+!docs/images/*.png
 
 # IDE
 .vscode/

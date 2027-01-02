@@ -1,0 +1,10 @@
+# What production runs: the scheduler and the API. Direct dependencies only.
+# requirements.txt is every package this resolves to, pinned. To change one, edit here, then:
+#   pip-compile --strip-extras requirements.in && pip-compile --strip-extras requirements-dev.in
+alpaca-py==0.43.2
+APScheduler==3.11.2
+fastapi==0.170.9
+numpy==2.4.2
+pandas==3.0.0
+python-dotenv==1.2.5
+uvicorn==0.58.0

@@ -4,9 +4,9 @@ Downloads stock data from Yahoo Finance and caches it locally.
 """
 
 import os
+
 import pandas as pd
 import yfinance as yf
-
 
 from data.symbols import to_yahoo
 
