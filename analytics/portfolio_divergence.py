@@ -55,6 +55,16 @@ LABELS = {
     "costs": "Backtest charges 10 bp per trade; paper trading charges only fees",
     "dividends": "Dividends the paper account did not pay",
     "price_feed": "Decisions made on Alpaca prices (unadjusted until May), not Yahoo",
+    "not_simulated": "Actual holdings not reproduced by the simulation",
+    "marking": "Live valued at 16:30, backtest at the official close",
+}
+
+#: What sort of cause each one is. The last two are what the explanation does not cover.
+KINDS = {
+    "july_7_rebuy": "defect", "meta_blocked": "defect", "double_submit": "defect",
+    "margin_sizing": "defect", "test_orders": "defect", "fill_prices": "market",
+    "costs": "assumption", "dividends": "simulator", "price_feed": "data",
+    "not_simulated": "unexplained", "marking": "unexplained",
 }
 
 
@@ -225,7 +235,20 @@ def fill_quality(orders, opens, start, seed=0):
     return {"fills": len(cost), "mean_bp": float(cost.mean()), "median_bp": float(np.median(cost)),
             "mean_ci95_bp": [float(x) for x in np.percentile(draws, [2.5, 97.5])],
             "worst_bp": float(cost.max()), "best_bp": float(cost.min()),
-            "median_minutes_after_open": float(np.median(delay))}
+            "median_minutes_after_open": float(np.median(delay)),
+            "costs_bp": [round(float(x), 1) for x in sorted(cost)]}
+
+
+def largest_days(parts, gap, n=5):
+    """The sessions on which the gap moved most, each with the cause that moved it most."""
+    moves = pd.DataFrame({**parts, "_gap": gap}).diff().dropna()
+    out = []
+    for day in moves["_gap"].abs().nlargest(n).index:
+        total, by_cause = moves.at[day, "_gap"], moves.loc[day].drop("_gap")
+        cause = (by_cause * np.sign(total)).idxmax()
+        out.append({"date": str(day.date()), "bp": float(total), "main_cause": cause,
+                    "main_cause_bp": float(by_cause[cause])})
+    return out
 
 
 def _stats(path):
@@ -279,6 +302,9 @@ def study(name, start, base_market, live_market, days, orders, activities, block
     def bp(dollars):
         return float(dollars) / capital * 1e4
 
+    path = pd.DataFrame({"live": lv, "backtest": bt, "gap_bp": gap / capital * 1e4,
+                         **{n: p / capital * 1e4 for n, p in parts.items()}}, index=dates)
+    path["tracking_error_30"] = diff.rolling(30).std() * np.sqrt(252) * 100
     return {
         "window": name, "start": str(dates[0].date()), "end": str(dates[-1].date()),
         "sessions": len(sessions), "sessions_compared": len(dates),
@@ -288,7 +314,8 @@ def study(name, start, base_market, live_market, days, orders, activities, block
                 "ci95_bp_by_block": {str(b): list(s[-1]) for b, s in sums.items()}},
         "tracking_error_pct": float(diff.std() * np.sqrt(252)) * 100,
         "daily_return_correlation": float(np.corrcoef(lv.pct_change().dropna(), bt.pct_change().dropna())[0, 1]),
-        "parts": [{"name": n, "dollars": float(parts[n][-1]), "bp": bp(parts[n][-1]),
+        "largest_days": largest_days({n: path[n] for n in names}, path["gap_bp"]),
+        "parts": [{"name": n, "kind": KINDS[n], "dollars": float(parts[n][-1]), "bp": bp(parts[n][-1]),
                    "ci95_bp": list(mid[i]),
                    "order_range_bp": [bp(x) for x in result.spread[n]] if n in result.spread else None}
                   for i, n in enumerate(names)],
@@ -297,5 +324,4 @@ def study(name, start, base_market, live_market, days, orders, activities, block
         "order_match": compare_orders(as_live.orders, orders, start,
                                       build(frozenset(factors))[0].extra_orders),
         "fills": fill_quality(orders, base_market.opens, start),
-    }, pd.DataFrame({"live": lv, "backtest": bt, "gap_bp": gap / capital * 1e4,
-                     **{n: p / capital * 1e4 for n, p in parts.items()}}, index=dates)
+    }, path

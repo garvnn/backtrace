@@ -13,11 +13,13 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 from datetime import date, datetime, timezone
 
 import pandas as pd
 
+from analytics.portfolio_divergence import LABELS, build_markets, live_days, live_orders, signal_agreement, study
 from live.scheduler import TOP_10_SPY
 from scripts.reconcile_history import PRIVATE_DIR, ROOT, latest_export, load_export
 
@@ -109,8 +111,6 @@ def latest_market():
 
 
 def run(account_dir, market_dir):
-    from analytics.portfolio_divergence import (
-        LABELS, build_markets, live_days, live_orders, signal_agreement, study)
     from engine.fingerprint import backtest_fingerprint
     from strategies.momentum import MomentumStrategy
 
@@ -123,23 +123,48 @@ def run(account_dir, market_dir):
     same, compared, wrong = signal_agreement(account["railway_execution_logs.json"], live.signals)
     spy = prices["yahoo", "adjusted"]["close"]["SPY"]
 
-    windows, paths = [], {}
+    windows = []
     for key, label, start in WINDOWS:
         result, path = study(label, start, base, live, days, orders, account["alpaca_activities.json"])
         result["key"] = key
         result["spy_return_pct"] = float(spy[result["end"]] / spy[result["start"]] - 1) * 100
+        result["paths"] = daily_paths(path, spy)
         windows.append(result)
-        paths[key] = path
     return {
         "inputs": {"account_export": account_manifest["fetched_at"],
                    "market_export": market_manifest["fetched_at"],
                    "code_fingerprint": backtest_fingerprint()},
         "signal_check": {"matching": same, "compared": compared, "mismatches": wrong},
         "excluded_snapshot_dates": sorted({e["timestamp"][:10] for e in excluded}),
-        "labels": {**LABELS, "not_simulated": "Actual holdings not reproduced by the simulation",
-                   "marking": "Live valued at 16:30, backtest at the official close"},
+        "labels": LABELS,
         "windows": windows,
-    }, paths
+    }
+
+
+def daily_paths(path, spy):
+    """
+    The series behind the charts. Returns since the start, in percent, rather than prices:
+    the vendors' terms do not allow republishing those.
+    """
+    def returns(series):
+        return [round(float(x), 3) for x in (series / series.iloc[0] - 1) * 100]
+
+    parts = [c for c in path if c in LABELS]
+    return {"dates": [str(d.date()) for d in path.index],
+            "live_pct": returns(path["live"]), "backtest_pct": returns(path["backtest"]),
+            "spy_pct": returns(spy.reindex(path.index)),
+            "gap_bp": [round(float(x), 1) for x in path["gap_bp"]],
+            "tracking_error_30_pct": [None if pd.isna(x) else round(float(x), 2)
+                                      for x in path["tracking_error_30"]],
+            "parts_bp": {c: [round(float(x), 1) for x in path[c]] for c in parts}}
+
+
+def compact(report):
+    """Indented JSON, but with each list of numbers on one line."""
+    text = json.dumps(report, indent=1)
+    def one_line(match):
+        return re.sub(r"\s*\n\s*", " ", match.group()).replace("[ ", "[").replace(" ]", "]")
+    return re.sub(r"\[[^\[\]{}]*\]", one_line, text)
 
 
 def show(report):
@@ -181,23 +206,17 @@ def main():
     r.add_argument("--account", default=latest_export())
     r.add_argument("--market", default=latest_market())
     r.add_argument("--json", help="write the report here")
-    r.add_argument("--paths", help="write each window's daily paths to this folder as CSV")
     args = p.parse_args()
     if args.cmd == "fetch":
         fetch(args.until)
         return
     if not args.account or not args.market:
         sys.exit("Need both exports: reconcile_history export, and divergence_study fetch.")
-    report, paths = run(args.account, args.market)
+    report = run(args.account, args.market)
     show(report)
     if args.json:
         with open(args.json, "w") as out:
-            json.dump(report, out, indent=1)
-            out.write("\n")
-    if args.paths:
-        os.makedirs(args.paths, exist_ok=True)
-        for key, path in paths.items():
-            path.to_csv(os.path.join(args.paths, f"{key}.csv"))
+            out.write(compact(report) + "\n")
 
 
 if __name__ == "__main__":
