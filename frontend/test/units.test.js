@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { bins } from '../src/charts/Histogram.jsx';
 import { monthStarts, spread, ticks } from '../src/charts/scale.js';
-import { bp, bpRange, day, dollarChange, dollars, moment, percent } from '../src/format.js';
+import { bp, bpRange, day, days, dollarChange, dollars, moment, percent } from '../src/format.js';
 
 test('numbers are written one way', () => {
   expect(percent(1.645)).toBe('+1.65%');
@@ -13,6 +13,11 @@ test('numbers are written one way', () => {
   expect(dollars(-2209.9, 0)).toBe('−$2,210');
   expect(dollars(-0.0)).toBe('$0.00');
   expect(dollarChange(125.1)).toBe('+$125.10');
+});
+
+test('several dates read as a sentence', () => {
+  expect(days(['2026-06-11', '2026-07-07'])).toBe('Jun 11 and Jul 7');
+  expect(days(['2026-07-07'])).toBe('Jul 7');
 });
 
 test('a missing number is a dash, never a zero', () => {

@@ -1,7 +1,7 @@
 # What went wrong, why, and what prevents it now
 
-The fixes described here are in this version of the code. Those for incidents 1 to 4 and 9 first reach
-production with the release in [deployment.md](deployment.md).
+The fixes described here are in this version of the code. Those for incidents 1 to 4, 9 and 10 first
+reach production with the release in [deployment.md](deployment.md).
 
 ## 1. Four holdings bought twice (2026-07-07)
 
@@ -86,13 +86,29 @@ price source now shows up as a mismatch in `signal_check`.
 - The backtest fingerprint did not cover sizing after that code moved to its own file.
 - An empty download from Yahoo was cached permanently for its date range.
 
-## 9. Failures nobody would have seen (found by review, not known to have happened)
+## 9. A session with no run (2026-06-11)
+
+Production has no decision and no snapshot for June 11, an ordinary Thursday. It is the only session in the
+record like that. Nobody noticed until January 2027, when a review asked why the study compared 199 of 201
+sessions.
+
+**Consequence.** None. Recomputed, all ten signals that day were the same as the day before and the day after,
+so no order was due.
+
+**Cause.** Not established: nothing recorded that a run had not happened.
+
+**Fix.** Every weekday now gets a row in `scheduler_runs`, as completed, failed, missed or a holiday, and a missed
+one fails `/health`, which emails the owner.
+
+## 10. Failures nobody would have seen (found by review, not known to have happened)
 
 - The scheduler ran in the background behind the API. If it crashed, the site stayed up and trading
   stopped. `start.sh` now restarts it, it reports every five minutes, and `/health` fails after fifteen
   without a report.
-- A run that failed or never started left no record. Every session now has a row in `scheduler_runs`, and
-  a missed one is written down as missed.
+- Calls to the broker had no time limit. One that was never answered would have blocked every later run.
+  They now give up after 30 seconds and are retried.
+- The first version of the new account check reported a problem on every evening that placed an order, about
+  one in three. An alarm like that gets ignored. It was caught before release.
 - The old dashboard showed a failed request as $0. It now says that the request failed.
 - On the first start after an upgrade, the scheduler and the API open the database together, and the one
   that lost the race failed with "database is locked". A test found this before release. It now waits.

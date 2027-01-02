@@ -19,7 +19,7 @@ export function provenance(o) {
   if (o.row_source === 'broker_only') return { group: 'Not recorded by the program', text: o.note };
   if (o.row_source === 'restored') return { group: 'Restored', text: 'Deleted record, rebuilt from the broker and the decision log' };
   if (o.row_source === 'recovered') return { group: 'Recovered', text: 'Recovered from the broker after an interruption' };
-  if (o.fill_source === 'broker_sync' || o.price_source === 'decision_log') {
+  if (o.completed_later) {
     return { group: 'Completed later', text: 'Recorded when placed; missing prices filled in later' };
   }
   return { group: 'Recorded when placed', text: 'Recorded when placed' };
@@ -151,7 +151,7 @@ function Incidents({ study }) {
           return (
             <li key={i.title}>
               <h3>{i.title}</h3>
-              <p className="when">{i.when}{part && ` · ${bp(part.bp)}`}</p>
+              <p className="when">{i.when}{part && ` · ${bp(part.bp)}`}{i.effect === null && ' · no effect'}</p>
               <p>{i.what}</p>
               <p><strong>Now:</strong> {i.now}</p>
             </li>

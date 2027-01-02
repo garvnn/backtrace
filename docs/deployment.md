@@ -52,7 +52,8 @@ From then on the database itself refuses to delete a record or overwrite a recor
 
 ### Steps
 
-Times are New York. Merge while the market is closed and not within an hour of 16:30.
+Times are New York. Merge while the market is closed, and **not within an hour of 16:30**: the service keeps
+its own list of runs only from its first start, so a run skipped during that first start would not be reported.
 
 1. Save the current records, and rehearse the upgrade on a copy of them:
    ```bash
@@ -94,7 +95,7 @@ upgrade. Fills, dividends and fees can be fetched from Alpaca again.
 | Is it working? | `/health`, or **Execution & data**. Answers 503 when it is not |
 | Who notices if nobody looks? | `monitor.yml` reads `/health` twice each weekday; a failure emails the repository owner. GitHub turns scheduled workflows off after 60 days without activity in the repository |
 | What did a run do? | `/runs`, `/execution-logs`, and the JSON lines in Railway's log |
-| A holding left without a sell (transfer, split) | The guard stops trading that stock and says so. Check the account, then `python -m scripts.accept_positions` |
+| A holding left without a sell (transfer, split) | The guard stops trading that stock and says so. Check the account, then `python -m scripts.accept_positions`. To explain the change to the daily account check, add it to `live/known_orders.py` |
 | Do the keys and prices work? | `python -m scripts.check_alpaca` |
 | Run by hand | `python -m live.scheduler --once`. **Places paper orders.** Refuses while the market is open |
 

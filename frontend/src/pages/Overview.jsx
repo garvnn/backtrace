@@ -3,7 +3,7 @@ import { Card, Stat } from '../components/Card.jsx';
 import { Loaded } from '../components/Loaded.jsx';
 import { Table } from '../components/Table.jsx';
 import { chosenWindow, WindowPicker } from '../components/WindowPicker.jsx';
-import { bp, bpRange, count, day, dollarChange, dollars, moment, percent, plainPercent } from '../format.js';
+import { bp, bpRange, count, days, dollarChange, dollars, moment, percent, plainPercent } from '../format.js';
 
 const excludesZero = ([low, high]) => low > 0 || high < 0;
 
@@ -91,7 +91,7 @@ export function Overview({ study, account, windowKey, setWindowKey }) {
                 <Stat label="Tracking error" value={plainPercent(w.tracking_error_pct)} detail="Per year, live against backtest" />
               </dl>
               <Card title="Return since the start of the period" wide
-                note={`Live is observed: the account's own value at 4:30 PM. The backtest is a simulation. ${day(s.excluded_snapshot_dates[0])} has no usable live reading and is left out.`}>
+                note={`Live is observed: the account's own value at 4:30 PM. The backtest is a simulation. ${w.missing_dates.length ? `Left out for lack of a usable live reading: ${days(w.missing_dates)}.` : ''}`}>
                 <LineChart label="Return since the start of the period" dates={w.paths.dates} format={(v) => percent(v)}
                   tick={(v) => percent(v, 0)} series={[
                     { name: 'Backtest', tone: 'backtest', values: w.paths.backtest_pct },

@@ -8,7 +8,7 @@ import App from '../src/App.jsx';
 const study = JSON.parse(readFileSync('../docs/divergence.json', 'utf8'));
 const ORDER = {
   decided_at: '2026-11-30T21:30:04Z', ticker: 'TSLA', side: 'BUY', qty: 24, decision_price: 413.46, fill_price: 414.75,
-  filled_at: '2026-12-01T14:36:10Z', status: 'filled', row_source: null, fill_source: null, price_source: null, note: null,
+  filled_at: '2026-12-01T14:36:10Z', status: 'filled', row_source: null, fill_source: 'broker_sync', price_source: null, completed_later: false, note: null,
 };
 const ANSWERS = {
   '/divergence': study,
@@ -64,6 +64,13 @@ describe('overview', () => {
     expect(screen.getByText('−4.59%', { selector: '.stat-value' })).toBeTruthy();
   });
 
+  test('names the sessions that have no live reading, only in the period they belong to', async () => {
+    serve(); open();
+    expect(await screen.findByText(/usable live reading: Jun 11 and Jul 7\./)).toBeTruthy();
+    await userEvent.click(screen.getByRole('radio', { name: 'Since September' }));
+    expect(screen.queryByText(/usable live reading/)).toBeNull();
+  });
+
   test('a period whose interval leaves out zero is described as such', async () => {
     const changed = structuredClone(study);
     changed.windows[0].gap.ci95_bp = [-400, -50];
@@ -108,6 +115,18 @@ describe('execution and data', () => {
     expect(table.textContent).toContain('rebuilt from the broker');
     await userEvent.selectOptions(screen.getByRole('combobox'), 'Restored');
     expect(within(screen.getByRole('table', { name: 'Orders and fills' })).getAllByRole('row')).toHaveLength(2);
+  });
+
+  test('an ordinary fill is not described as a repair, and a repair is', async () => {
+    serve({ '/orders': { total: 2, orders: [ORDER, { ...ORDER, ticker: 'NVDA', completed_later: true }] } }); open('operations');
+    expect((await screen.findByRole('row', { name: /TSLA/ })).textContent).not.toContain('filled in later');
+    expect(screen.getByRole('row', { name: /NVDA/ }).textContent).toContain('filled in later');
+  });
+
+  test('an incident has no effect only if it had none, not because the study did not load', async () => {
+    serve({ '/divergence': new Error('down') }); open('operations');
+    expect((await screen.findByText(/^June 11, 2026/)).textContent).toContain('no effect');
+    expect(screen.getByText(/^July 7, 2026/).textContent).toBe('July 7, 2026');
   });
 
   test('problems are in words, not only in colour', async () => {

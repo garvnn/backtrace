@@ -38,6 +38,12 @@ export const dollarChange = (v, digits = 2) => (v > 0 ? '+' : '') + dollars(v, d
 export const count = (v) => (missing(v) ? DASH : v.toLocaleString('en-US', { maximumFractionDigits: 4 }));
 
 /** "2026-12-31" -> "Dec 31, 2026". A date has no time zone, so none is applied. */
+/** "Jun 11 and Jul 7" */
+export function days(list) {
+  const each = list.map((d) => day(d, { year: false }));
+  return each.length > 1 ? `${each.slice(0, -1).join(', ')} and ${each.at(-1)}` : each.join('');
+}
+
 export function day(iso, { year = true } = {}) {
   if (!iso) return DASH;
   return new Date(`${iso.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-US', {
