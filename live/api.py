@@ -23,6 +23,24 @@ log = logging.getLogger("live.api")
 logs.configure()
 
 app = FastAPI(title="BackTrace", description="Backtest against live paper trading. Read-only.")
+
+
+@app.middleware("http")
+async def hide_internal_errors(request: Request, call_next):
+    """
+    The caller gets a reference; the details go to the log.
+
+    Registered first, so it is inside the CORS middleware. Without CORS headers a browser
+    hides the error, and the dashboard would say the API cannot be reached.
+    """
+    try:
+        return await call_next(request)
+    except Exception as exc:
+        reference = uuid.uuid4().hex[:8]
+        log.error("Unhandled error", exc_info=exc, extra={"reference": reference, "path": request.url.path})
+        return JSONResponse({"detail": "Internal error.", "reference": reference}, status_code=500)
+
+
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(CORSMiddleware, allow_origins=allowed_origins(), allow_methods=["GET"],
                    allow_credentials=False)
@@ -31,14 +49,6 @@ db = Database(DB_PATH)
 
 Ticker = Annotated[str | None, Query(pattern=r"^[A-Za-z]{1,7}([.][A-Za-z])?$")]
 Limit = Annotated[int, Query(ge=1, le=1000)]
-
-
-@app.exception_handler(Exception)
-async def hide_internal_errors(request: Request, exc: Exception):
-    """The caller gets a reference; the details go to the log."""
-    reference = uuid.uuid4().hex[:8]
-    log.error("Unhandled error", exc_info=exc, extra={"reference": reference, "path": request.url.path})
-    return JSONResponse({"detail": "Internal error.", "reference": reference}, status_code=500)
 
 
 @app.middleware("http")

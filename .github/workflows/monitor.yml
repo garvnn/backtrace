@@ -18,7 +18,8 @@ jobs:
       - name: Read /health
         run: |
           # No --fail: a failing service answers 503 and says why.
-          report=$(curl -sS --max-time 60 --retry 3 --retry-connrefused \
-            https://backtrace-production.up.railway.app/health)
-          echo "$report" | jq -r '.checks[] | "\(.status)  \(.name): \(.detail)"'
-          test "$(echo "$report" | jq -r .status)" = ok
+          # To a file: on standard output, a retried error page would be joined to the answer.
+          curl -sS -o report.json --max-time 60 --retry 3 --retry-connrefused \
+            https://backtrace-production.up.railway.app/health
+          jq -r '.checks[] | "\(.status)  \(.name): \(.detail)"' report.json
+          test "$(jq -r .status report.json)" = ok

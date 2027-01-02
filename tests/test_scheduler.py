@@ -8,9 +8,11 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pytest
+import requests
 
 from live import heartbeat, scheduler
 from live.database import Database
+from live.migrations import connect
 from tests.fake_broker import FakeBroker, api_error
 
 NY = ZoneInfo("America/New_York")
@@ -23,7 +25,7 @@ def service(tmp_path, monkeypatch):
     bars = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "volume": 1e6,
                          "close": [50 + i * 0.25 for i in range(200)] + [100.0]},
                         index=pd.date_range("2026-01-01", periods=201, freq="B", name="timestamp"))
-    data = SimpleNamespace(get_stock_bars=lambda request: SimpleNamespace(df=bars))
+    data = SimpleNamespace(_session=requests.Session(), get_stock_bars=lambda request: SimpleNamespace(df=bars))
     monkeypatch.setenv("ALPACA_API_KEY", "test")
     monkeypatch.setenv("ALPACA_SECRET_KEY", "test")
     monkeypatch.setattr("time.sleep", lambda s: None)
@@ -57,6 +59,45 @@ def test_the_record_explains_the_account_after_orders_fill(service):
     report = db.get_status("reconciliation")["payload"]
     assert (report["orders"], report["orders_matching"], report["cash_difference"]) == (9, 9, 0)
     assert report["mismatched_dates"] == [] and report["untracked"] == []
+
+
+def test_an_evening_that_places_an_order_is_not_a_problem(service, monkeypatch):
+    """The new order has to be in the copy of the broker's records before the two are compared."""
+    db, broker = service
+    monkeypatch.setattr(scheduler, "TOP_10_SPY", ["AAPL"])
+    scheduler.run_daily_strategy()
+    broker.fill(broker.orders[0])
+    monkeypatch.setattr(scheduler, "TOP_10_SPY", ["AAPL", "XOM"])
+    assert scheduler.run_daily_strategy("manual") == "completed", db.get_runs()[0]["problems"]
+    assert [o.status for o in broker.orders] == ["filled", "accepted"]
+    report = db.get_status("reconciliation")["payload"]
+    assert (report["orders"], report["orders_matching"]) == (2, 2)
+
+
+def test_a_split_is_a_problem_until_it_is_explained(service, monkeypatch):
+    db, broker = service
+    monkeypatch.setattr(scheduler, "TOP_10_SPY", ["AAPL"])
+    scheduler.run_daily_strategy()
+    broker.fill(broker.orders[0])
+    broker.positions["AAPL"], broker.price = 400, 25.0
+    assert scheduler.run_daily_strategy("manual") == "completed_with_problems"
+    assert "AAPL should be 100, is 400" in db.get_runs()[0]["problems"][0]
+    split = {"time": datetime.now(timezone.utc).isoformat(), "ticker": "AAPL", "shares": 300, "cash": 0, "why": "-"}
+    monkeypatch.setattr("live.known_orders.KNOWN_ADJUSTMENTS", (split,))
+    assert scheduler.run_daily_strategy("manual") == "completed", db.get_runs()[0]["problems"]
+
+
+@pytest.mark.parametrize("differences, expected", [
+    ([0, 0, 19.44], False),         # a dividend posted hours before it is paid
+    ([0, 19.44, 19.44], True),      # and one that never was
+    ([0, 19.44, 7.10], False),      # two different ones on consecutive days
+    ([19.44, 7.10, 3.05], True),
+    ([19.44, 0], False),
+    ([5.0], False),
+])
+def test_which_cash_differences_are_a_problem(differences, expected):
+    from live.account_check import _cash_is_unexplained
+    assert _cash_is_unexplained([{"cash_diff": d} for d in differences]) is expected
 
 
 def test_an_order_nobody_recorded_is_reported_the_same_evening(service):
@@ -160,9 +201,47 @@ def test_sessions_without_a_run_are_recorded_as_missed(service):
         run_on(db, day)
     broker.closed_dates = {str(MON)}  # a holiday, and the weekend, are not missed
     assert scheduler.note_missed_runs(db, broker, TUE_EVENING) is None
-    assert statuses(db)[str(TUE)] == "missed" and str(MON) not in statuses(db) and len(statuses(db)) == 5
+    assert statuses(db)[str(TUE)] == "missed" and statuses(db)[str(MON)] == "market_closed"
+    assert len(statuses(db)) == 6
     scheduler.note_missed_runs(db, broker, TUE_EVENING)
-    assert len(db.get_runs()) == 5  # said once
+    assert len(db.get_runs()) == 6  # said once
+
+
+def test_a_session_run_by_an_older_version_is_not_recorded_as_missed(service):
+    """After a rollback and a second release. The older version keeps no list of runs."""
+    db, broker = service
+    seen(db, datetime(2026, 12, 7, 9, 0, tzinfo=NY))
+    conn = connect(db.db_path)
+    conn.execute("INSERT INTO execution_logs (timestamp, strategy, ticker, action, reason) "
+                 "VALUES ('2026-12-07T21:30:04', 'Momentum', 'AAPL', 'NO_TRADE', 'already_flat')")
+    conn.commit()
+    conn.close()
+    db.log_portfolio_snapshot("Momentum", 1, 1, {}, taken_at="2026-12-07T21:30:09")
+    db.log_portfolio_snapshot("Momentum", 1, 1, {}, taken_at="2026-12-08T22:00:00")  # without a decision: not a run
+    scheduler.note_missed_runs(db, broker, TUE_EVENING)
+    assert statuses(db) == {str(MON): "completed", str(TUE): "missed"}
+    assert "older version" in db.get_runs()[1]["problems"][0]
+
+
+def test_a_run_still_allowed_to_start_late_is_not_called_missed(service):
+    """The timer's heartbeat checks too. At 16:31 today's run may be about to start."""
+    db, broker = service
+    seen(db, datetime(2026, 12, 8, 9, 0, tzinfo=NY))
+    for minutes, expected in ((1, {}), (60, {}), (66, {str(TUE): "missed"})):
+        now = datetime(2026, 12, 8, 16, 30, tzinfo=NY) + timedelta(minutes=minutes)
+        scheduler.note_missed_runs(db, broker, now, grace=scheduler.TOO_LATE)
+        assert statuses(db) == expected
+
+
+def test_the_heartbeat_notices_a_run_that_never_started(service):
+    db, broker = service
+    seen(db, datetime.now(NY) - timedelta(days=7))
+    scheduler.report(broker, db)
+    assert "missed" in statuses(db).values()
+    broker.get_calendar = lambda request: 1 / 0
+    seen(db, datetime.now(NY) - timedelta(days=20))
+    scheduler.report(broker, db)  # an unreadable calendar does not stop the heartbeat
+    assert db.get_status("account")
 
 
 def test_a_manual_run_that_morning_does_not_hide_a_missed_evening(service):
@@ -220,6 +299,21 @@ def test_a_bad_account_reading_is_reported_and_the_last_good_one_kept(service):
     assert report["failed_reads"] == 2 and "AAPL" not in str(report["first_seen"])
     assert db.get_status("account")["payload"]["value"] == 101_000
     assert heartbeat.beat(broker, db)["failed_reads"] == 0
+
+
+def test_the_service_gives_up_on_calls_and_reports_after_a_pause(service, monkeypatch):
+    """How main() wires it: both could be dropped without any other test noticing."""
+    jobs, started = {}, []
+    timer = SimpleNamespace(add_job=lambda f, trigger, **kw: jobs.update({kw["id"]: (f, kw)}), start=lambda: None)
+    monkeypatch.setattr(scheduler, "BlockingScheduler", lambda **k: timer)
+    monkeypatch.setattr(scheduler, "start_up", lambda db, client: started.append(client))
+    monkeypatch.setattr("sys.argv", ["scheduler"])
+    monkeypatch.setattr("live.log.configure", lambda: None)
+    scheduler.main()
+    assert type(started[0]._session.get_adapter("https://paper-api.alpaca.markets")).__name__ == "_TimeoutAdapter"
+    assert jobs["daily_run"][0] is scheduler.run_daily_strategy
+    beat, options = jobs["heartbeat"]
+    assert beat is scheduler.report and options["misfire_grace_time"] is None
 
 
 def test_the_timer_runs_on_weekdays_at_1630_new_york():

@@ -9,6 +9,7 @@ import json
 from datetime import datetime, time, timezone
 from types import SimpleNamespace
 
+import requests
 from alpaca.common.exceptions import APIError
 
 
@@ -27,6 +28,7 @@ class Order(SimpleNamespace):
 
 class FakeBroker:
     def __init__(self, positions=None, cash=100_000.0, price=100.0):
+        self._session = requests.Session()
         self.positions = dict(positions or {})
         self.cash = cash
         self.price = price
@@ -57,8 +59,10 @@ class FakeBroker:
         return SimpleNamespace(is_open=False)
 
     def get_calendar(self, request):
+        # Every day is a session unless a test says otherwise. Most tests run "today", and
+        # must not fail because today is a Saturday.
         day = request.start
-        if day.weekday() > 4 or str(day) in self.closed_dates:
+        if str(day) in self.closed_dates:
             return []
         return [SimpleNamespace(date=day, open=time(9, 30), close=time(16, 0))]
 

@@ -308,6 +308,7 @@ def study(name, start, base_market, live_market, days, orders, activities, block
     return {
         "window": name, "start": str(dates[0].date()), "end": str(dates[-1].date()),
         "sessions": len(sessions), "sessions_compared": len(dates),
+        "missing_dates": [str(d.date()) for d in sessions.difference(dates)],
         "starting_capital": capital,
         "live": _stats(lv), "backtest": _stats(bt),
         "gap": {"dollars": float(gap[-1]), "bp": bp(gap[-1]), "ci95_bp": list(mid[-1]),

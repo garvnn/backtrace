@@ -1,9 +1,14 @@
 """
-Filled broker orders that have no trades row, and why. See docs/untracked-orders.md.
+What the account check cannot work out from the broker's fills, and why.
 
-Anything filled, untracked and not listed here is new, and is reported as a problem.
+Anything that is not listed here is new, and is reported as a problem every evening.
 """
 
+#: Changes to the account that were not trades, such as a split or a transfer:
+#: {"time": "2027-03-01T05:00:00", "ticker": "AAPL", "shares": 300, "cash": 0, "why": "4-for-1 split"}
+KNOWN_ADJUSTMENTS = ()
+
+#: Filled broker orders that have no trades row. See docs/untracked-orders.md.
 KNOWN_UNTRACKED = {
     "b5d84aaf-5433-4a0c-a2d4-3177652c7a2e":
         "Duplicate: the same buy was submitted twice on 2026-03-17",

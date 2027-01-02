@@ -171,10 +171,13 @@ def _has_records(conn):
 
 
 def _back_up(path, from_version):
-    """Copy the database to <path>.v<N>.bak, once per version."""
+    """
+    Copy the database to <path>.v<N>.bak, replacing one left by an attempt that failed.
+
+    The older version may have added records since that attempt. The caller holds the write
+    lock and has checked the version, so this copy is always from before the migration.
+    """
     target = f"{path}.v{from_version}.bak"
-    if os.path.exists(target):
-        return target
     partial = target + ".partial"
     source, copy = connect(path), sqlite3.connect(partial)
     try:

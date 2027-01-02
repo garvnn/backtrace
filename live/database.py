@@ -220,12 +220,19 @@ class Database:
             conn.execute("UPDATE scheduler_runs SET status=?, problems=?, finished_at=? WHERE id=?",
                          (status, json.dumps(list(problems)), utc_stamp(), run_id))
 
-    def record_missed_run(self, session_date, problem):
+    def record_session(self, session_date, status, note=None):
+        """A row for a session this scheduler did not run, written afterwards."""
         now = utc_stamp()
         with self._open() as conn:
             conn.execute("INSERT INTO scheduler_runs (session_date, trigger, status, started_at, "
-                         "finished_at, problems) VALUES (?,'none','missed',?,?,?)",
-                         (str(session_date), now, now, json.dumps([problem])))
+                         "finished_at, problems) VALUES (?,'none',?,?,?,?)",
+                         (str(session_date), status, now, now, json.dumps([note] if note else [])))
+
+    def ran_between(self, start, end):
+        """Were a decision and a snapshot both recorded between two times? A finished run leaves both."""
+        span = [t.astimezone(timezone.utc).replace(tzinfo=None).isoformat() for t in (start, end)]
+        return all(self._rows(f"SELECT 1 FROM {table} WHERE timestamp >= ? AND timestamp < ? LIMIT 1", span)
+                   for table in ("execution_logs", "portfolio_snapshots"))
 
     def fail_interrupted_runs(self):
         """Runs still marked running when the scheduler starts died with the last process."""

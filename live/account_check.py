@@ -15,9 +15,24 @@ from analytics.reconciliation import (
     replay,
     untracked_orders,
 )
-from live.known_orders import KNOWN_UNTRACKED
+from live import known_orders
 
 CENT = 0.01
+
+
+def _adjustments():
+    return [{"time": parse_ts(a["time"]), "kind": "fill", "id": f"adjustment-{i}", "symbol": a["ticker"],
+             "qty": float(a["shares"]), "cash": float(a["cash"])} for i, a in enumerate(known_orders.KNOWN_ADJUSTMENTS)]
+
+
+def _cash_is_unexplained(days):
+    """
+    Alpaca can post a dividend hours before it reaches cash, so one day's difference is
+    normal. The same one twice is not, and neither are three in a row of any size.
+    """
+    off = [d["cash_diff"] for d in days[-3:]]
+    same_twice = len(off) > 1 and abs(off[-1]) > CENT and abs(off[-1] - off[-2]) <= CENT
+    return same_twice or (len(off) == 3 and all(abs(d) > CENT for d in off))
 
 
 def check_account(db):
@@ -30,7 +45,7 @@ def check_account(db):
     orders, activities = db.broker_records()
     if not snapshots or not orders:
         return None, []
-    days = daily_comparison(replay(snapshots, fill_events(activities) + cash_events(activities)))
+    days = daily_comparison(replay(snapshots, fill_events(activities) + cash_events(activities) + _adjustments()))
     untracked = untracked_orders(trades, orders, parse_ts(snapshots[0]["timestamp"]))
     checks = order_checks(trades, orders, activities)
     last = days[-1]
@@ -44,16 +59,14 @@ def check_account(db):
         "executions": sum(a["activity_type"] == "FILL" for a in activities),
         "untracked": [{"order_id": o["order_id"], "date": o["filled_at"][:10], "ticker": o["symbol"],
                        "side": o["side"], "qty": o["qty"], "price": o["filled_avg_price"],
-                       "explanation": KNOWN_UNTRACKED.get(o["order_id"])} for o in untracked],
+                       "explanation": known_orders.KNOWN_UNTRACKED.get(o["order_id"])} for o in untracked],
     }
     problems = []
     if not last["positions_match"]:
         problems.append("holdings are not explained by the broker's fills: " + ", ".join(
             f"{t} should be {want:g}, is {got:g}" for t, (want, got) in last["position_diff"].items()))
-    # Alpaca can post a dividend hours before it reaches cash, so one day's difference is
-    # normal and two in a row are not.
-    if len(days) > 1 and all(abs(d["cash_diff"]) > CENT for d in days[-2:]):
-        problems.append(f"cash differs from the replay by ${last['cash_diff']:,.2f}, two sessions running")
+    if _cash_is_unexplained(days):
+        problems.append(f"cash differs from the replay by ${last['cash_diff']:,.2f}, and not for the first time")
     missing = [c["trade_id"] for c in checks if not c["found"]]
     if missing:
         problems.append(f"trades with no order at the broker: {missing}")

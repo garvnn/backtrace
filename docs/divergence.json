@@ -30,6 +30,7 @@
    "end": "2026-12-31",
    "sessions": 201,
    "sessions_compared": 199,
+   "missing_dates": ["2026-06-11", "2026-07-07"],
    "starting_capital": 103652.54,
    "live": {
     "return_pct": -0.4864424933532674,
@@ -224,6 +225,7 @@
    "end": "2026-12-31",
    "sessions": 74,
    "sessions_compared": 74,
+   "missing_dates": [],
    "starting_capital": 106510.25,
    "live": {
     "return_pct": -3.156428606636452,

@@ -21,7 +21,7 @@ from alpaca.trading.client import TradingClient
 from alpaca.trading.enums import OrderSide, QueryOrderStatus, TimeInForce
 from alpaca.trading.requests import GetOrdersRequest, MarketOrderRequest
 
-from live.alpaca_retry import with_retry
+from live.alpaca_retry import with_retry, with_timeout
 from live.database import Database, utc_stamp
 from live.holds import entry_hold
 from live.order_intents import OrderRejected
@@ -77,8 +77,8 @@ class StrategyExecutor:
         # for tests; see trading/sizing.py for why this is shared at all.
         self.sizing = sizing if sizing is not None else default_policy()
         keys = alpaca_keys()
-        self.trading_client = TradingClient(*keys, paper=True)
-        self.data_client = StockHistoricalDataClient(*keys)
+        self.trading_client = with_timeout(TradingClient(*keys, paper=True))
+        self.data_client = with_timeout(StockHistoricalDataClient(*keys))
         self.db = Database(DB_PATH)
 
     def get_historical_data(self, days=300):

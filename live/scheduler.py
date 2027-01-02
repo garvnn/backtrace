@@ -20,7 +20,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from analytics.reconciliation import parse_ts
 from live import heartbeat
 from live import log as logs
-from live.alpaca_retry import with_retry
+from live.alpaca_retry import with_retry, with_timeout
 from live.database import Database
 from live.health import NEW_YORK, covers_session, due_at
 from live.settings import DB_PATH, catch_up_enabled
@@ -44,6 +44,8 @@ TOP_10_SPY = [
 #: A late run still decides on today's close and fills at the next open, so it may start
 #: late. APScheduler's default is one second, after which it silently skips the run.
 MISFIRE_GRACE_SECONDS = 3600
+#: After this, a run that has not started is not going to.
+TOO_LATE = timedelta(seconds=MISFIRE_GRACE_SECONDS + 300)
 
 
 def today_in_new_york():
@@ -154,7 +156,9 @@ def _run(db, day, problems):
     except Exception as exc:
         problem("Snapshot failed", exc)
 
+    # Again, because the orders just placed are not in the copy of the broker's records yet.
     try:
+        sync(db.db_path, client, log=log.info)
         report, found = check_account(db)
         if report:
             db.set_status("reconciliation", report)
@@ -164,15 +168,29 @@ def _run(db, day, problems):
     return "completed_with_problems" if problems else "completed"
 
 
-def note_missed_runs(db, client, now=None):
+def _explain_no_run(db, client, day):
+    """Write the row for a weekday that has none."""
+    from live.market_calendar import get_session
+
+    if not get_session(client, day):
+        db.record_session(day, "market_closed")
+    elif db.ran_between(due_at(day), due_at(day + timedelta(days=1))):
+        # A rollback: the version before this one traded, and kept no list of runs.
+        db.record_session(day, "completed", "Run by an older version, which did not record problems.")
+    else:
+        log.error("No run for %s", day)
+        db.record_session(day, "missed", "No decision or snapshot was recorded.")
+
+
+def note_missed_runs(db, client, now=None, grace=timedelta(0)):
     """
-    Write a 'missed' row for every session that should have had a run and did not.
+    Write a row for every weekday that should have had a run and has none, saying why.
+
+    grace is how long after 16:30 a run may still start. Nothing is written until then.
 
     Returns today's date if CATCH_UP_MISSED_RUN is set and today's run is missing, or was
     cut short, and can still be made up. That is tried once.
     """
-    from live.market_calendar import get_session
-
     now = now or datetime.now(timezone.utc)
     today = now.astimezone(NEW_YORK).date()
     first_seen = parse_ts(db.get_status("scheduler")["payload"]["first_seen"])
@@ -180,10 +198,8 @@ def note_missed_runs(db, client, now=None):
     covered = {r["session_date"] for r in runs if covers_session(r)}
     day = max(first_seen.astimezone(NEW_YORK).date(), today - timedelta(days=30))
     while day <= today:
-        if (first_seen < due_at(day) < now and day.weekday() < 5
-                and day.isoformat() not in covered and get_session(client, day)):
-            log.error("No run for %s", day)
-            db.record_missed_run(day, "the scheduler was not running at 16:30")
+        if first_seen < due_at(day) < now - grace and day.weekday() < 5 and day.isoformat() not in covered:
+            _explain_no_run(db, client, day)
         day += timedelta(days=1)
 
     mine = [r for r in db.get_runs(100) if r["session_date"] == today.isoformat() and covers_session(r)]
@@ -208,6 +224,15 @@ def start_up(db, client):
         run_daily_strategy("catch_up")
 
 
+def report(client, db):
+    """Every few minutes: that this is alive, what the account holds, and any run that never started."""
+    heartbeat.beat(client, db)
+    try:
+        note_missed_runs(db, client, grace=TOO_LATE)
+    except Exception as exc:
+        log.warning("Could not check for missed runs: %s", exc)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--once", action="store_true", help="run now and exit; places paper orders")
@@ -216,7 +241,7 @@ def main():
     from alpaca.trading.client import TradingClient
 
     from live.settings import alpaca_keys
-    db, client = Database(DB_PATH), TradingClient(*alpaca_keys(), paper=True)
+    db, client = Database(DB_PATH), with_timeout(TradingClient(*alpaca_keys(), paper=True))
     if args.once:
         if client.get_clock().is_open:
             raise SystemExit("The market is open. A run now would decide on half a day's prices and fill "
@@ -228,8 +253,8 @@ def main():
         run_daily_strategy, CronTrigger(day_of_week="mon-fri", hour=16, minute=30,
                                         timezone=NEW_YORK),
         id="daily_run", misfire_grace_time=MISFIRE_GRACE_SECONDS, coalesce=True, max_instances=1)
-    scheduler.add_job(heartbeat.beat, IntervalTrigger(minutes=heartbeat.EVERY_MINUTES), args=(client, db),
-                      id="heartbeat", coalesce=True, max_instances=1)
+    scheduler.add_job(report, IntervalTrigger(minutes=heartbeat.EVERY_MINUTES), args=(client, db),
+                      id="heartbeat", misfire_grace_time=None, coalesce=True, max_instances=1)
     log.info("Scheduler started: weekdays at 16:30 New York")
     scheduler.start()
 

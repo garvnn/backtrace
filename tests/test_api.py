@@ -90,6 +90,19 @@ def test_orders_show_where_each_part_came_from_and_list_the_untracked(client, db
     assert (stray["row_source"], stray["decision_price"], stray["note"]) == ("broker_only", None, "Not explained")
 
 
+@pytest.mark.parametrize("fill_recorded, price_source, expected", [
+    ("2026-12-08T21:30:05", None, False),            # by that evening's run, as every fill is
+    ("2026-12-11T21:30:05", None, False),            # a few days on: a run or two was missed
+    ("2027-01-04T21:30:05", None, True),             # by a repair
+    ("2026-12-08T21:30:05", "decision_log", True),
+])
+def test_only_a_repaired_order_is_marked_as_completed_later(db, fill_recorded, price_source, expected):
+    trade = {"price_source": price_source, "fill_source": "broker_sync", "filled_at": "2026-12-08T14:30:00",
+             "reconciled_at": fill_recorded}
+    assert views._completed_later(trade) is expected
+    assert views._completed_later({**trade, "price_source": None, "filled_at": None, "fill_source": None}) is False
+
+
 def test_divergence_is_the_published_study(client):
     from live.settings import DIVERGENCE_JSON
     with open(DIVERGENCE_JSON) as f:
@@ -135,8 +148,9 @@ def test_an_internal_error_gives_a_reference_and_no_details(client, monkeypatch,
     def fail(db):
         raise RuntimeError("could not open /data/trading.db with key PKSECRET")
     monkeypatch.setattr(views, "account", fail)
-    response = client.get("/account")
+    response = client.get("/account", headers={"Origin": "http://localhost:3000"})
     assert response.status_code == 500
+    assert response.headers["access-control-allow-origin"] == "http://localhost:3000", "a browser would hide it"
     assert set(response.json()) == {"detail", "reference"}
     assert "trading.db" not in response.text and "PKSECRET" not in response.text
     assert any("PKSECRET" in str(r.exc_info) for r in caplog.records), "the log has the details"

@@ -103,5 +103,6 @@ what happened, and an interval around it says nothing about whether it will recu
 - Paper fills are Alpaca's simulation. The slippage here is the simulator's, not the market's.
 - The ten tickers are large today. Choosing them is survivorship bias in the backtest's favour. It
   affects both sides equally, so it distorts the returns more than the gap.
-- July 7 has no usable snapshot and is left out of the comparison.
+- Two of 201 sessions have no live reading and are left out: July 7, when the broker's answer was wrong, and
+  June 11, when nothing ran.
 - Fixing the defects does not make the backtest right; it makes the next gap easier to read.

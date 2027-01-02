@@ -154,6 +154,26 @@ def test_a_failed_migration_changes_nothing(tmp_path, monkeypatch):
     conn.close()
 
 
+def test_the_copy_is_from_the_attempt_that_succeeded(tmp_path, monkeypatch):
+    """After a failed migration the old version runs on and adds records."""
+    path = str(tmp_path / "old.db")
+    _database_from_march(path)
+    with monkeypatch.context() as patch:
+        patch.setattr(migrations, "MIGRATIONS", (lambda conn: 1 / 0,))
+        patch.setattr(migrations, "LATEST", 1)
+        with pytest.raises(ZeroDivisionError):
+            migrate(path)
+    conn = sqlite3.connect(path)
+    conn.execute("INSERT INTO trades (timestamp, strategy, ticker, side, qty) "
+                 "VALUES ('2026-03-19T20:30:00', 'Momentum', 'AAPL', 'BUY', 1)")
+    conn.commit()
+    conn.close()
+    migrate(path)
+    backup = sqlite3.connect(path + ".v0.bak")
+    assert backup.execute("SELECT COUNT(*) FROM trades").fetchone()[0] == 2
+    backup.close()
+
+
 def test_two_processes_can_start_on_an_old_database_together(tmp_path):
     """The API and the scheduler do, on every deploy."""
     path = str(tmp_path / "old.db")

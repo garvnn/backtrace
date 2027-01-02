@@ -36,6 +36,8 @@ import logging
 import random
 import time
 
+from requests.adapters import HTTPAdapter
+
 try:
     from alpaca.common.exceptions import APIError
 except ImportError:  # pragma: no cover - alpaca-py is a hard dependency
@@ -52,7 +54,29 @@ DEFAULT_BASE_DELAY_SECONDS = 1.0
 #: Ceiling on any single sleep.
 MAX_DELAY_SECONDS = 30.0
 
+#: (connect, read). alpaca-py sets neither, so a call that is never answered would wait for
+#: ever, and APScheduler skips every later run while one is still going.
+TIMEOUT_SECONDS = (10, 30)
+
 log = logging.getLogger(__name__)
+
+
+class _TimeoutAdapter(HTTPAdapter):
+    def send(self, request, **kwargs):
+        kwargs["timeout"] = kwargs.get("timeout") or TIMEOUT_SECONDS
+        return super().send(request, **kwargs)
+
+
+def with_timeout(client):
+    """
+    The same Alpaca client, which now gives up on a call instead of waiting for ever.
+
+    A timeout is retried like any dropped connection. That is safe for an order too: it has
+    a deterministic ID, and live/order_intents.py asks the broker what became of it.
+    """
+    for scheme in ("https://", "http://"):
+        client._session.mount(scheme, _TimeoutAdapter())
+    return client
 
 RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 

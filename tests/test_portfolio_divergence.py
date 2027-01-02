@@ -53,7 +53,7 @@ def planted():
     days, _ = pd_.live_days(snapshots, idx)
     parsed = pd_.live_orders(orders, {o["id"] for o in orders})
     report, paths = pd_.study("planted", START, base, live, days, parsed, [])
-    return SimpleNamespace(report=report, paths=paths, truth=truth, live=live, base=base, parsed=parsed)
+    return SimpleNamespace(report=report, paths=paths, truth=truth, live=live, base=base, parsed=parsed, days=days)
 
 
 def part(report, name):
@@ -64,6 +64,14 @@ def test_every_planted_order_is_reproduced_from_the_rules(planted):
     m = planted.report["order_match"]
     assert m["live"] == len(planted.truth.orders) > 5
     assert m["matched"] == m["from_rules"] == m["live"] and m["differences"] == []
+
+
+def test_a_session_without_a_reading_is_named(planted):
+    assert planted.report["missing_dates"] == []
+    gone = sorted(planted.days)[3]
+    days = {d: v for d, v in planted.days.items() if d != gone}
+    report, _ = pd_.study("gap", START, planted.base, planted.live, days, planted.parsed, [])
+    assert report["missing_dates"] == [str(gone.date())]
 
 
 def test_nothing_is_left_unexplained(planted):

@@ -6,6 +6,7 @@ those as its own.
 """
 
 import json
+from datetime import timedelta
 from functools import lru_cache
 
 from analytics.reconciliation import norm_symbol, parse_ts
@@ -38,6 +39,19 @@ def account(db):
                           for t, q in sorted(last["positions"].items())]}
 
 
+#: A fill is normally recorded by the run on the day it happened. Longer than a long weekend
+#: after it, the price was filled in by a repair.
+RECORDED_LATE = timedelta(days=4)
+
+
+def _completed_later(trade):
+    """Were any of its prices added by a repair, and not in the normal course?"""
+    if trade["price_source"] == "decision_log":
+        return True
+    return bool(trade["fill_source"] and trade["filled_at"] and trade["reconciled_at"]
+                and parse_ts(trade["reconciled_at"]) - parse_ts(trade["filled_at"]) > RECORDED_LATE)
+
+
 def orders(db, limit):
     """
     Every order since the record starts, newest first: what the strategy decided, beside
@@ -56,7 +70,7 @@ def orders(db, limit):
             "status": str(t["status"] or "").rsplit(".", 1)[-1].lower(),
             # Where each part of the row came from. None: written by the executor at the time.
             "row_source": t["record_source"], "fill_source": t["fill_source"],
-            "price_source": t["price_source"], "note": None,
+            "price_source": t["price_source"], "completed_later": _completed_later(t), "note": None,
         })
     first = db.get_first_snapshot_time()
     start = parse_ts(first) if first else None
@@ -69,7 +83,7 @@ def orders(db, limit):
             "decided_at": utc(o["created_at"]), "ticker": norm_symbol(o["symbol"]), "side": o["side"].upper(),
             "qty": o["filled_qty"], "decision_price": None, "fill_price": o["filled_avg_price"],
             "filled_at": utc(o["filled_at"]), "status": o["status"], "row_source": "broker_only",
-            "fill_source": "broker_sync", "price_source": None,
+            "fill_source": "broker_sync", "price_source": None, "completed_later": False,
             "note": KNOWN_UNTRACKED.get(o["id"], "Not explained"),
         })
     rows.sort(key=lambda r: r["decided_at"], reverse=True)
