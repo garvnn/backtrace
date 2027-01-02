@@ -1,0 +1,49 @@
+/* Every colour and size in one place. Chart colours are a colourblind-checked set, with
+   separate steps for light and dark. */
+:root {
+  color-scheme: light;
+  --page: #f9f9f9;
+  --surface: #ffffff;
+  --ink: #191919;
+  --ink-2: #5f5f5f;
+  --hairline: #e7e7e7;
+  --axis: #c2c2c2;
+  --accent: #1b64be;
+  --wash: #f1f1f1;
+
+  /* One colour per thing, on every page. */
+  --backtest: #257de0;
+  --live: #f47230;
+  --context: #9a9a9a;
+  --gap: #6a4ce2;
+  --gap-wash: #d9d2f8;
+
+  --ok: #0a8a1d;
+  --warning: #fbb315;
+  --failing: #dc3c3d;
+
+  --font: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --radius: 8px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface: #191919;
+    --ink: #efefef;
+    --ink-2: #a6a6a6;
+    --hairline: #303030;
+    --axis: #474747;
+    --accent: #6aabf1;
+    --wash: #262626;
+
+    --backtest: #338ced;
+    --live: #e76624;
+    --context: #7d7d7d;
+    --gap: #9887ef;
+    --gap-wash: #3a3361;
+
+    --ok: #0aac23;
+  }
+}
