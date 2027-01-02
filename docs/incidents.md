@@ -1,7 +1,7 @@
 # What went wrong, why, and what prevents it now
 
-Status describes the code on this branch. **None of the fixes marked "on a branch" are running in
-production until they are merged and deployed.**
+The fixes described here are in this version of the code. Those for incidents 1 to 4 and 9 first reach
+production with the release in [deployment.md](deployment.md).
 
 ## 1. Four holdings bought twice (2026-07-07)
 
@@ -22,7 +22,7 @@ before the record starts.
 sizing for the negative cash. In simulation, cash never goes negative without the rebuys, even with
 margin sizing; with the rebuys it dips below zero even when buys are limited to cash.
 
-**Fix (on a branch).** `live/position_guard.py` works out what should be held, from the last snapshot
+**Fix.** `live/position_guard.py` works out what should be held, from the last snapshot
 and the orders filled since, and refuses a read that is missing any of it. The account endpoint agreed
 with the empty list, so only continuity can catch this. Replayed over 2,000 real decisions it stops
 that evening's reads and nothing else. Tests: `tests/test_order_safety.py`.
@@ -38,27 +38,28 @@ META's sell row gone, its last recorded signal stayed "buy", so the executor ski
 as unchanged while the account held none.
 
 **Root cause.** A bookkeeping table was an input to trading, and an unauthenticated endpoint could
-delete from it.
+delete from it. The endpoint is the likely cause; the records do not prove it.
 
-**Fix (on a branch).** The decision uses what the broker says is held and on order
+**Fix.** The decision uses what the broker says is held and on order
 (`trading/decision.py`). The trades table is written and never read to decide. Because that alone
 would buy META on the next run, META is on an explicit hold in `live/holds.py`.
 
-**Still open.** The hold itself, and the authenticated delete endpoint.
+The delete endpoint is gone, and the database refuses deletes from any code.
+
+**Still open.** The hold itself, which is a decision to make and not a defect.
 
 ## 3. One order submitted twice (2026-03-17)
 
 A second run the same evening saw no NVDA position, because the first order was still waiting for the
 open, and bought again. Where the first order came from is not established. Deterministic order IDs
-(September) make the broker reject a repeat. The executor now also checks for open orders (on a
-branch).
+(September) make the broker reject a repeat. The executor now also checks for open orders.
 
 ## 4. Orders that could be lost (found by review, not known to have happened)
 
 If Alpaca accepted an order and the reply timed out, the retry was rejected as a duplicate and the
 order was treated as failed and never recorded. A crash between submitting and saving did the same.
 
-**Fix (on a branch).** `live/order_intents.py` saves the intent first, looks the order up by its ID
+**Fix.** `live/order_intents.py` saves the intent first, looks the order up by its ID
 after every error, and settles anything left over at the next run. It never resubmits. An order whose
 outcome is unknown keeps its share of the run's cash budget, so the next ticker cannot spend it.
 
@@ -84,3 +85,14 @@ price source now shows up as a mismatch in `signal_check`.
   ten bad rows.
 - The backtest fingerprint did not cover sizing after that code moved to its own file.
 - An empty download from Yahoo was cached permanently for its date range.
+
+## 9. Failures nobody would have seen (found by review, not known to have happened)
+
+- The scheduler ran in the background behind the API. If it crashed, the site stayed up and trading
+  stopped. `start.sh` now restarts it, it reports every five minutes, and `/health` fails after fifteen
+  without a report.
+- A run that failed or never started left no record. Every session now has a row in `scheduler_runs`, and
+  a missed one is written down as missed.
+- The old dashboard showed a failed request as $0. It now says that the request failed.
+- On the first start after an upgrade, the scheduler and the API open the database together, and the one
+  that lost the race failed with "database is locked". A test found this before release. It now waits.

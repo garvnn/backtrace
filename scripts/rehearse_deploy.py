@@ -69,20 +69,24 @@ def changed_values(before, after):
 
     An order that had no fill moving from the status it was submitted with to
     'filled' is the order completing, and is counted separately. Nothing else may change.
+
+    Rows are matched by id, or by timestamp where the record has none (snapshots exported
+    from a version of the API that left the id out).
     """
     settled, bad = 0, []
     for table, rows in before.items():
-        now = {r["id"]: r for r in after[table]}
+        key = "id" if rows and "id" in rows[0] else "timestamp"
+        now = {r[key]: r for r in after[table]}
         for row in rows:
             for column, value in row.items():
-                new = now.get(row["id"], {}).get(column)
+                new = now.get(row[key], {}).get(column)
                 if value is None or new == value:
                     continue
                 if (table == "trades" and column == "status" and new == "filled"
                         and row.get("filled_avg_price") is None):
                     settled += 1
                 else:
-                    bad.append((table, row["id"], column, value, new))
+                    bad.append((table, row[key], column, value, new))
     return settled, bad
 
 

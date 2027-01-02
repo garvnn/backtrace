@@ -58,6 +58,32 @@ September fills have averaged 26.2 bp worse (29 fills, +2.6 to +52.1), so they n
 
 **The data vendor barely mattered.** It was expected to be a main cause, and over the full record it is the smallest.
 
+## What is left unexplained
+
+Two things are reported as unexplained, and neither is growing.
+
+**Holdings the simulation did not reproduce: 0 bp at the end, never more than 2 on any day.**
+
+**Time of day: −8 bp.** Live is valued at 16:30 and the backtest at the official close, and prices move in
+between. Over 198 days this averages −0.9 bp with a standard deviation of 8.9. One day's figure says
+almost nothing about the next (correlation 0.08). The largest, +54 bp on October 28, was +7 the next day.
+So −8 is where the last evening happened to land, and not a cost that builds up.
+
+It could be removed by valuing both sides at the same moment, but there is no recorded 16:30 price for the
+backtest to use. The figures come from `paths.parts_bp` in [divergence.json](divergence.json).
+
+## Observed, reconstructed and simulated
+
+| Kind | What | Source |
+|---|---|---|
+| Observed | Live account value, fills, fees, dividends | Production snapshots and Alpaca |
+| Reconstructed | Five deleted trades, reference prices missing from the record | Broker orders and the decision log, labelled as such |
+| Simulated | The backtest, and every cause in the table above | `engine/portfolio_backtest.py`, rerun with one cause switched at a time |
+| Estimated | The intervals | Bootstrap of the daily differences |
+
+So the amount given for a cause is always simulated: how the result changes when that cause is switched
+off. The total is the measured account minus one simulated account.
+
 ## Why the explanation can be trusted
 
 Before attributing anything, the simulation has to reproduce what the account did.
