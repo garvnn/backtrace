@@ -21,7 +21,7 @@ import pandas as pd
 from strategies.momentum import MomentumStrategy
 from strategies.stat_arb import StatArbStrategy
 
-from live.database import Database
+from live.database import Database, utc_stamp
 from live.snapshot_health import (
     EMPTY_POSITIONS_VALUE_IS_CASH,
     SNAPSHOT_RETRY_DELAY_SECONDS,
@@ -29,7 +29,7 @@ from live.snapshot_health import (
 )
 from live.alpaca_retry import with_retry
 from live.holds import entry_hold
-from live.order_intents import submit as submit_order_with_intent
+from live.order_intents import OrderRejected, submit as submit_order_with_intent
 from live.position_guard import PositionReadError, check_positions
 from trading.decision import BUY, SELL, decide
 from trading.sizing import SessionBudget, SizingPolicy, default_policy
@@ -313,14 +313,37 @@ class StrategyExecutor:
 
         order = None
         if action in (BUY, SELL):
-            order = self._place(action, qty, current_price)
             details["qty"] = qty
-            if action == BUY and self.session_budget is not None:
-                self.session_budget.reserve(qty * current_price)
+            order = self._place_within_budget(action, qty, current_price, signal, details)
         self._log_execution_event(
             ticker=self.ticker, signal=signal, action=action, reason=reason, details=details,
         )
         return order
+
+    def _place_within_budget(self, action, qty, price, signal, details):
+        """
+        Place the order, with its cost taken from the run's budget first.
+
+        The budget gets it back only if the broker confirms there is no order. After any
+        other failure the order may be live, and the next ticker must not spend its cash.
+        """
+        reserved = 0.0
+        if action == BUY and self.session_budget is not None:
+            reserved = self.session_budget.reserve(qty * price)
+        try:
+            return self._place(action, qty, price)
+        except Exception as exc:
+            refused = isinstance(exc, OrderRejected)
+            if refused and reserved:
+                self.session_budget.release(reserved)
+            try:
+                self._log_execution_event(
+                    ticker=self.ticker, signal=signal, action="NO_TRADE" if refused else "UNCONFIRMED",
+                    reason="order_rejected" if refused else "order_outcome_unknown",
+                    details={**details, "attempted": action, "error": str(exc)})
+            except Exception as log_exc:  # must not hide why the order failed
+                print(f"Could not log the failed order: {log_exc}")
+            raise
 
     def _place(self, action, qty, reference_price):
         """
@@ -600,9 +623,12 @@ class StrategyExecutor:
             len(positions),
         )
 
-    def log_portfolio_snapshot(self):
+    def log_portfolio_snapshot(self, accept_vanished=False):
         """
         Record one account-level snapshot (portfolio value, cash, all positions).
+
+        accept_vanished is for an operator who has checked that a holding really did
+        leave the account; see scripts/accept_positions.py.
 
         Deliberately NOT called from run(). A snapshot describes the whole
         account, not one ticker, so calling it per-ticker in a batch wrote ten
@@ -619,6 +645,7 @@ class StrategyExecutor:
         actual return of +1.65%. An equity curve is only worth what its worst
         point is worth, so a point that does not add up is not recorded.
         """
+        taken_at = utc_stamp()
         value, cash, positions, market_value, held = self._read_account_state()
 
         ok, reason, detail = reconcile_snapshot(value, cash, market_value, held)
@@ -629,6 +656,7 @@ class StrategyExecutor:
         if not ok or reason == EMPTY_POSITIONS_VALUE_IS_CASH:
             print(f"Snapshot did not reconcile ({reason}); re-reading account...")
             time.sleep(SNAPSHOT_RETRY_DELAY_SECONDS)
+            taken_at = utc_stamp()
             value, cash, positions, market_value, held = self._read_account_state()
             ok, reason, detail = reconcile_snapshot(value, cash, market_value, held)
 
@@ -638,7 +666,8 @@ class StrategyExecutor:
             try:
                 self._check_positions(positions)
             except PositionReadError as exc:
-                ok, reason, detail = False, "positions_vanished", {**detail, "error": str(exc)}
+                detail = {**detail, "error": str(exc)}
+                ok, reason = accept_vanished, "accepted_by_operator" if accept_vanished else "positions_vanished"
 
         if not ok:
             # Refusing to write is the right failure here. A missing day leaves
@@ -654,6 +683,9 @@ class StrategyExecutor:
             )
             return None
 
+        if reason == "accepted_by_operator":
+            self._log_execution_event(ticker="ACCOUNT", signal="N/A", action="SNAPSHOT_ACCEPTED",
+                                      reason=reason, details=detail)
         if reason == EMPTY_POSITIONS_VALUE_IS_CASH:
             # Flat, and the sells on record account for it. Logged because
             # the same shape is what the defect produces, and a reader
@@ -672,6 +704,7 @@ class StrategyExecutor:
             cash=cash,
             positions=positions,
             data_quality=reason,
+            taken_at=taken_at,
         )
         return reason
 

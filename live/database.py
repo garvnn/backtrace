@@ -240,14 +240,17 @@ class Database:
         """
         now = utc_stamp()
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")  # the read and the write see the same state
             previous = conn.execute("SELECT state FROM order_intents WHERE client_order_id=?",
                                     (client_order_id,)).fetchone()
             conn.execute(
                 "INSERT INTO order_intents (client_order_id, created_at, strategy, ticker, side, "
                 "qty, price, params, fill_model, state, updated_at) "
                 "VALUES (?,?,?,?,?,?,?,?,?,'pending',?) "
-                "ON CONFLICT(client_order_id) DO UPDATE SET state='pending', qty=excluded.qty, "
-                "price=excluded.price, error=NULL, updated_at=excluded.updated_at "
+                "ON CONFLICT(client_order_id) DO UPDATE SET state='pending', "
+                "created_at=excluded.created_at, qty=excluded.qty, price=excluded.price, "
+                "params=excluded.params, fill_model=excluded.fill_model, error=NULL, "
+                "updated_at=excluded.updated_at "
                 "WHERE order_intents.state != 'submitted'",
                 (client_order_id, now, strategy, ticker, side, qty, price,
                  json.dumps(params) if params is not None else None, fill_model, now))
@@ -260,19 +263,21 @@ class Database:
                          "WHERE client_order_id=? AND state='pending'",
                          (state, error, utc_stamp(), client_order_id))
 
-    def confirm_intent(self, client_order_id, order_id, status, record_source=None):
+    def confirm_intent(self, client_order_id, order_id, status, qty=None, record_source=None):
         """
         The broker has the order: write its trades row and settle the intent, in one
         transaction. Safe to repeat; an order_id already in trades is not added twice.
+        qty is the broker's, when known.
         """
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             if not conn.execute("SELECT 1 FROM trades WHERE order_id=?", (order_id,)).fetchone():
                 conn.execute(
                     "INSERT INTO trades (timestamp, strategy, ticker, side, qty, price, order_id, "
                     "status, params, client_order_id, fill_model, record_source) "
-                    "SELECT created_at, strategy, ticker, side, qty, price, ?, ?, params, "
+                    "SELECT created_at, strategy, ticker, side, COALESCE(?, qty), price, ?, ?, params, "
                     "client_order_id, fill_model, ? FROM order_intents WHERE client_order_id=?",
-                    (order_id, status, record_source, client_order_id))
+                    (qty, order_id, status, record_source, client_order_id))
             conn.execute("UPDATE order_intents SET state='submitted', order_id=?, updated_at=? "
                          "WHERE client_order_id=?", (order_id, utc_stamp(), client_order_id))
 
@@ -313,9 +318,12 @@ class Database:
         conn.close()
 
     def log_portfolio_snapshot(self, strategy, portfolio_value, cash, positions,
-                               data_quality=None):
+                               data_quality=None, taken_at=None):
         """
         Log current portfolio state.
+
+        taken_at is a utc_stamp() from before the account was read, so that an order
+        filling during the read counts as coming after the snapshot.
 
         data_quality is the verdict from snapshot_health.reconcile_snapshot at
         write time. Callers should not persist a snapshot that failed to
@@ -330,7 +338,7 @@ class Database:
             INSERT INTO portfolio_snapshots
                 (timestamp, strategy, portfolio_value, cash, positions, data_quality)
             VALUES (?, ?, ?, ?, ?, ?)
-        ''', (utc_stamp(), strategy, portfolio_value, cash,
+        ''', (taken_at or utc_stamp(), strategy, portfolio_value, cash,
               json.dumps(positions), data_quality))
 
         conn.commit()

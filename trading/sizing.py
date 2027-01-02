@@ -127,6 +127,10 @@ class SessionBudget:
         self.remaining -= granted
         return granted
 
+    def release(self, amount) -> None:
+        """Give back what reserve() deducted, for an order that was not placed."""
+        self.remaining += _non_negative(amount)
+
 
 def _non_negative(value) -> float:
     """Floats that are NaN, None, or negative are treated as no capital."""

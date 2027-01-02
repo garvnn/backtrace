@@ -173,3 +173,24 @@ def test_restore_that_leaves_last_signal_alone_goes_ahead(db):
     trades, plan = plan_for(db)
     kept, held = hold_signal_changing_restores(trades, plan)
     assert held == [] and [r["order_id"] for r in kept["restores"]] == ["o3"]
+
+
+@pytest.mark.parametrize("ended", ["expired", "canceled", "rejected"])
+def test_an_order_that_ended_without_a_fill_does_not_stay_open(db, ended):
+    unfilled = [order("o1", "AAPL", "buy", 10, None, "2026-04-01T20:30:01Z", None, status=ended)]
+    unfilled[0]["filled_qty"] = "0"
+    _, plan = plan_for(db, unfilled, [])
+    apply_sync(db, plan)
+    trade = trades_by_id(db)[1]
+    assert (trade["status"], trade["filled_avg_price"], trade["filled_qty"]) == (ended, None, None)
+    assert plan_for(db, unfilled, [])[1]["fills"] == []
+
+
+def test_a_partly_filled_order_is_settled_only_when_it_is_over(db):
+    part = [order("o1", "AAPL", "buy", 10, 100.0, "2026-04-01T20:30:01Z", None, status="partially_filled")]
+    part[0]["filled_qty"] = "4"
+    apply_sync(db, plan_for(db, part, [])[1])
+    assert trades_by_id(db)[1]["filled_avg_price"] is None
+    apply_sync(db, plan_for(db)[1])
+    trade = trades_by_id(db)[1]
+    assert (trade["status"], trade["filled_qty"], trade["filled_avg_price"]) == ("filled", 10, 101.0)

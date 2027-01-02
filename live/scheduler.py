@@ -68,6 +68,26 @@ def _calendar_probe(strategy_cls, executor_cls):
     return executor_cls(strategy_cls(), ticker=TOP_10_SPY[0]).trading_client
 
 
+def cash_to_spend(client, db):
+    """
+    Account cash, less what buys still waiting to fill will use.
+
+    Cash only falls when an order fills, so a second run the same evening would otherwise
+    spend it twice. A market order has no price; the one it was decided on is used, or
+    the most a position may cost if that was not recorded.
+    """
+    from alpaca.trading.enums import OrderSide, QueryOrderStatus
+    from alpaca.trading.requests import GetOrdersRequest
+    from trading_constants import MAX_DOLLAR_PER_STOCK
+
+    cash = float(client.get_account().cash)
+    decided = {t["order_id"]: t["price"] for t in db.get_all_trades()}
+    for order in client.get_orders(GetOrdersRequest(status=QueryOrderStatus.OPEN, side=OrderSide.BUY)):
+        price = decided.get(str(order.id))
+        cash -= float(order.qty) * price if price else MAX_DOLLAR_PER_STOCK
+    return max(0.0, cash)
+
+
 def run_daily_strategy():
     """
     Run Momentum on every ticker in the universe. Stat Arb is not run live.
@@ -152,9 +172,9 @@ def run_daily_strategy():
             if session_budget is None:
                 probe = StrategyExecutor(MomentumStrategy(), ticker=ticker)
                 try:
-                    cash = float(probe.trading_client.get_account().cash)
+                    cash = cash_to_spend(probe.trading_client, probe.db)
                     session_budget = SessionBudget(cash * CAPITAL_FRACTION)
-                    log.info("Session capital budget for this run: $%.2f (from account cash $%.2f)", session_budget.remaining, cash)
+                    log.info("Session capital budget for this run: $%.2f (from uncommitted cash $%.2f)", session_budget.remaining, cash)
                 except Exception as budget_err:
                     log.warning("Could not determine account cash for session budget cap; proceeding without a batch-level cap: %s", budget_err)
 

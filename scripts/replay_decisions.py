@@ -14,7 +14,7 @@ from collections import Counter
 
 from analytics.reconciliation import norm_side, norm_symbol, parse_ts
 from live.holds import entry_hold
-from live.position_guard import unexplained_absences
+from live.position_guard import vanished
 from scripts.reconcile_history import latest_export, load_export
 from trading.decision import decide
 
@@ -38,14 +38,12 @@ def replay(logs, orders, snapshots):
                    and (now - o["created"]).total_seconds() > 5
                    and (o["filled"] is None or o["filled"] > now)}
         before = [s for s in snapshots if s["time"].date() < now.date()]
-        sold = {}
-        if before:
-            for o in orders:
-                if o["side"] == "sell" and o["filled"] and before[-1]["time"] < o["filled"] <= now:
-                    sold[o["symbol"]] = sold.get(o["symbol"], 0) + o["qty"]
+        fills = sorted((o["filled"], o["qty"] if o["side"] == "buy" else -o["qty"]) for o in orders
+                       if o["symbol"] == ticker and o["filled"] and before
+                       and before[-1]["time"] < o["filled"] <= now)
         held_before = {s: q for s, q in (before[-1]["positions"] if before else {}).items()
                        if norm_symbol(s) == ticker}
-        if unexplained_absences(held_before, {ticker: position}, sold):
+        if vanished(held_before, {ticker: position}, [(ticker, q) for _, q in fills]):
             would, reason = "NO_TRADE", "position_read_inconsistent"
         else:
             would, reason = decide(int(log["signal"]), position, "buy" in working,

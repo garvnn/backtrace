@@ -27,6 +27,7 @@ class FakeBroker:
         # Faults. Each list is consumed one entry per call; None means "behave".
         self.position_reads = []   # a dict to return instead of the truth
         self.submit_faults = []    # ("before"|"after", exception)
+        self.fill_during_read = []  # an order that fills just after positions are read
 
     def get_account(self):
         self.calls.append("account")
@@ -36,7 +37,9 @@ class FakeBroker:
     def get_all_positions(self):
         self.calls.append("positions")
         override = self.position_reads.pop(0) if self.position_reads else None
-        held = self.positions if override is None else override
+        held = dict(self.positions) if override is None else override
+        if self.fill_during_read:
+            self.fill(self.fill_during_read.pop())
         return [SimpleNamespace(symbol=s, qty=str(q), market_value=str(q * self.price))
                 for s, q in held.items()]
 
@@ -46,8 +49,10 @@ class FakeBroker:
     def get_orders(self, request):
         self.calls.append("orders")
         status = getattr(request.status, "value", request.status)
+        side = getattr(request.side, "value", request.side)
         return [o for o in self.orders
                 if (not request.symbols or o.symbol in request.symbols)
+                and (not side or getattr(o.side, "value", o.side) == side)
                 and (status == "all" or o.status == "accepted")]
 
     def get_order_by_client_id(self, client_id):
@@ -71,6 +76,11 @@ class FakeBroker:
         if when == "after":
             raise exc
         return order
+
+    def next_day(self):
+        """Yesterday's ids are no longer today's."""
+        for i, o in enumerate(self.orders):
+            o.client_order_id = f"old-{i}-{o.client_order_id}"
 
     def fill(self, order, at=None):
         sign = 1 if getattr(order.side, "value", order.side) == "buy" else -1

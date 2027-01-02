@@ -36,6 +36,8 @@ SYNC_SINCE = datetime(2026, 1, 1, tzinfo=timezone.utc)
 DECISION_MATCH_SECONDS = 5
 
 FILLED = "filled"
+#: An order in one of these will not change again.
+FINAL_STATUSES = {FILLED, "canceled", "expired", "rejected", "replaced"}
 
 
 # --------------------------------------------------------------------------- fetch
@@ -183,13 +185,16 @@ def plan_sync(trades, logs, known, orders, activities):
     # Existing trades: settle fills, recover reference prices.
     for t in trades:
         o = by_id.get(t.get("order_id") or "")
-        if o:
+        # Only once the order is over. A price taken from a partly filled order would be
+        # kept, and an order that ended without a fill would look open for ever.
+        if o and o["status"] in FINAL_STATUSES:
             change = {}
             if t["filled_avg_price"] is None and o["filled_avg_price"] is not None:
-                change.update(filled_qty=o["filled_qty"], filled_avg_price=o["filled_avg_price"],
-                              status=o["status"])
+                change.update(filled_qty=o["filled_qty"], filled_avg_price=o["filled_avg_price"])
             if t.get("filled_at") is None and o["filled_at"]:
                 change["filled_at"] = o["filled_at"]
+            if norm_side(t["status"]) != o["status"]:
+                change["status"] = o["status"]
             if change:
                 plan["fills"].append({"trade_id": t["id"], "ticker": t["ticker"],
                                       "side": t["side"], **change})
@@ -231,8 +236,9 @@ def plan_counts(plan):
 
 def apply_sync(db_path, plan, now=None):
     """
-    Execute a plan in one transaction. Every UPDATE is guarded by "IS NULL", so
-    a value written since the plan was made is left alone.
+    Execute a plan in one transaction. An UPDATE of a value is guarded by "IS NULL", so
+    one written since the plan was made is left alone. An order's status is the exception:
+    it is replaced by the status the order ended with.
     """
     now = now or datetime.now(timezone.utc).isoformat()
     conn = sqlite3.connect(db_path)
@@ -267,10 +273,12 @@ def apply_sync(db_path, plan, now=None):
         for r in plan["fills"]:
             if "filled_avg_price" in r:
                 cur.execute(
-                    "UPDATE trades SET filled_qty=?, filled_avg_price=?, status=?, "
+                    "UPDATE trades SET filled_qty=?, filled_avg_price=?, "
                     "fill_source='broker_sync', reconciled_at=? "
                     "WHERE id=? AND filled_avg_price IS NULL",
-                    (r["filled_qty"], r["filled_avg_price"], r["status"], now, r["trade_id"]))
+                    (r["filled_qty"], r["filled_avg_price"], now, r["trade_id"]))
+            if "status" in r:
+                cur.execute("UPDATE trades SET status=? WHERE id=?", (r["status"], r["trade_id"]))
             if "filled_at" in r:
                 cur.execute("UPDATE trades SET filled_at=? WHERE id=? AND filled_at IS NULL",
                             (r["filled_at"], r["trade_id"]))

@@ -10,6 +10,9 @@ second, so three failures left a real order with no record:
     as a duplicate client_order_id, and that rejection was raised as a failure;
   - every attempt got a 5xx, though one had been accepted.
 
+So no error is believed on its own, not even a refusal: a retry can be refused because
+the first attempt was accepted and used the cash. The broker is asked by id every time.
+
 So the intent is written first, under its deterministic client_order_id:
 
     pending -> submitted      the broker has it; the trades row is written in the
@@ -24,7 +27,11 @@ submits anything, because by then the decision is a day old.
 
 from __future__ import annotations
 
-from live.alpaca_retry import is_retryable, status_code_of, with_retry
+from live.alpaca_retry import status_code_of, with_retry
+
+
+class OrderRejected(RuntimeError):
+    """The broker refused the order and confirms it has none. No cash is committed."""
 
 
 def _wire(value):
@@ -34,6 +41,12 @@ def _wire(value):
 def is_duplicate_order_error(exc):
     """Did Alpaca refuse this because the client_order_id was already used?"""
     return status_code_of(exc) == 422 and "client_order_id" in str(exc).lower()
+
+
+def _is_refusal(exc):
+    """Did the broker decide against it, as opposed to failing to answer?"""
+    code = status_code_of(exc)
+    return code is not None and 400 <= code < 500 and code not in (408, 429)
 
 
 def find_order(client, client_order_id):
@@ -57,8 +70,9 @@ def submit(db, client, order_request, intent):
     Record the intent, submit, then record the trade. Returns the broker's order.
 
     intent: strategy, ticker, side, qty, price, params, fill_model, client_order_id.
-    Raises if the broker refused, or if the outcome could not be determined; in the
-    second case the intent stays pending for recover_intents().
+    Raises OrderRejected if the broker has no order and will not take one. Any other
+    exception means the outcome is unknown: the order may be live, and the intent stays
+    pending for recover_intents().
     """
     coid = intent["client_order_id"]
     previous = db.record_intent(**intent)
@@ -66,21 +80,25 @@ def submit(db, client, order_request, intent):
         order = with_retry(lambda: client.submit_order(order_request),
                            description=f"submit_order({intent['side']} {intent['ticker']})")
     except Exception as exc:
-        duplicate = is_duplicate_order_error(exc)
-        if not duplicate and not is_retryable(exc):
-            db.close_intent(coid, "rejected", str(exc))
-            raise
-        if duplicate and previous == "submitted":
-            raise  # a second order today, not a lost first one: the id did its job
-        # Either the id is taken or nobody knows. Ask before calling it a failure.
+        if is_duplicate_order_error(exc) and previous == "submitted":
+            # A second order today, not a lost first one: the id did its job.
+            raise OrderRejected(str(exc)) from exc
         order = find_order(client, coid)
         if order is None:
-            raise
+            if not _is_refusal(exc):
+                raise
+            db.close_intent(coid, "rejected", str(exc))
+            raise OrderRejected(str(exc)) from exc
         if not _matches(order, intent):
             db.close_intent(coid, "rejected", f"client_order_id belongs to another order: {order.id}")
-            raise
-    db.confirm_intent(coid, str(order.id), _wire(order.status))
+            raise OrderRejected(f"{coid} belongs to another order") from exc
+    _confirm(db, coid, order)
     return order
+
+
+def _confirm(db, coid, order, **kw):
+    # The size comes from the order: an overlapping run may have rewritten the intent.
+    db.confirm_intent(coid, str(order.id), _wire(order.status), qty=float(order.qty), **kw)
 
 
 def recover_intents(db, client, log=print):
@@ -106,7 +124,7 @@ def recover_intents(db, client, log=print):
             db.close_intent(coid, "rejected", f"client_order_id belongs to another order: {order.id}")
             outcomes.append((coid, "rejected"))
         else:
-            db.confirm_intent(coid, str(order.id), _wire(order.status), record_source="recovered")
+            _confirm(db, coid, order, record_source="recovered")
             outcomes.append((coid, "recovered"))
         log(f"Pending order {coid}: {outcomes[-1][1]}")
     return outcomes

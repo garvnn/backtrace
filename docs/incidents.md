@@ -22,9 +22,14 @@ before the record starts.
 sizing for the negative cash. In simulation, cash never goes negative without the rebuys, even with
 margin sizing; with the rebuys it dips below zero even when buys are limited to cash.
 
-**Fix (on a branch).** `live/position_guard.py` refuses a read in which a recorded holding vanished
-with no sell filled since. The account endpoint agreed with the empty list, so only continuity with
-the last snapshot can catch it. Tests: `tests/test_order_safety.py`.
+**Fix (on a branch).** `live/position_guard.py` works out what should be held, from the last snapshot
+and the orders filled since, and refuses a read that is missing any of it. The account endpoint agreed
+with the empty list, so only continuity can catch this. Replayed over 2,000 real decisions it stops
+that evening's reads and nothing else. Tests: `tests/test_order_safety.py`.
+
+**The first version of this fix had a hole.** It compared with the last snapshot only, so a position
+opened that same morning was not protected, which the code in production does protect. Independent
+review found it before it was deployed.
 
 ## 2. META not traded for months (from 2026-05-01)
 
@@ -54,7 +59,8 @@ If Alpaca accepted an order and the reply timed out, the retry was rejected as a
 order was treated as failed and never recorded. A crash between submitting and saving did the same.
 
 **Fix (on a branch).** `live/order_intents.py` saves the intent first, looks the order up by its ID
-when the outcome is unclear, and settles anything left over at the next run. It never resubmits.
+after every error, and settles anything left over at the next run. It never resubmits. An order whose
+outcome is unknown keeps its share of the run's cash budget, so the next ticker cannot spend it.
 
 ## 5. Real orders placed by the test suite (August 2026)
 
