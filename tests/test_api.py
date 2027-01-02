@@ -43,7 +43,6 @@ def test_root():
     assert r.status_code == 200
     data = r.json()
     assert "message" in data
-    return True
 
 
 def test_portfolio():
@@ -57,7 +56,6 @@ def test_portfolio():
     assert "portfolio_value" in data and "cash" in data and "positions" in data
     assert "timestamp" in data and "strategy" in data
     assert "live_sync_used" in data
-    return True
 
 
 def test_trades():
@@ -73,7 +71,6 @@ def test_trades():
     r2 = client.get("/trades?strategy=Momentum")
     assert r2.status_code == 200
     assert "trades" in r2.json()
-    return True
 
 
 def test_portfolio_history():
@@ -90,7 +87,6 @@ def test_portfolio_history():
         assert "timestamp" in h and "portfolio_value" in h and "positions" in h
     r2 = client.get("/portfolio-history?strategy=Momentum")
     assert r2.status_code == 200
-    return True
 
 
 def test_performance():
@@ -105,7 +101,6 @@ def test_performance():
     assert isinstance(data["total_return"], (int, float))
     r2 = client.get("/performance?strategy=MA%20Crossover")
     assert r2.status_code == 200
-    return True
 
 
 def test_backtest_results():
@@ -120,7 +115,6 @@ def test_backtest_results():
     assert isinstance(data["results"], list)
     r2 = client.get("/backtest-results?ticker=AAPL&strategy=Momentum")
     assert r2.status_code == 200
-    return True
 
 
 def test_monte_carlo():
@@ -137,7 +131,6 @@ def test_monte_carlo():
         assert isinstance(data, dict)
     elif r.status_code == 422:
         assert "detail" in r.json()
-    return True
 
 
 def test_available_pairs():
@@ -150,7 +143,6 @@ def test_available_pairs():
     data = r.json()
     assert "ticker" in data and "available_pairs" in data
     assert data["ticker"] == "AAPL"
-    return True
 
 
 def test_pairs():
@@ -161,7 +153,6 @@ def test_pairs():
     r = client.get("/pairs")
     assert r.status_code == 200
     assert "pairs" in r.json()
-    return True
 
 
 def test_pair_trades():
@@ -172,7 +163,6 @@ def test_pair_trades():
     r = client.get("/pair-trades")
     assert r.status_code == 200
     assert "pair_trades" in r.json()
-    return True
 
 
 def test_delete_trade_404():
@@ -188,7 +178,6 @@ def test_delete_trade_404():
         assert r.status_code == 404
     finally:
         api_module.API_KEY = prev
-    return True
 
 
 def test_write_endpoints_default_deny():
@@ -205,7 +194,6 @@ def test_write_endpoints_default_deny():
         assert r.status_code == 503, f"unauthenticated order placement returned {r.status_code}"
     finally:
         api_module.API_KEY = prev
-    return True
 
 
 def test_write_endpoints_reject_bad_key():
@@ -223,7 +211,6 @@ def test_write_endpoints_reject_bad_key():
         assert r.status_code == 401
     finally:
         api_module.API_KEY = prev
-    return True
 
 
 def test_cors_headers():
@@ -235,7 +222,6 @@ def test_cors_headers():
     # CORS middleware often adds Access-Control-Allow-Origin on response
     assert r.status_code == 200
     # Allow-Origin may be * when allow_origins=["*"]
-    return True
 
 
 def test_backtest_post():
@@ -255,7 +241,6 @@ def test_backtest_post():
     if r.status_code == 200:
         data = r.json()
         assert "total_return" in data or "equity_curve" in data
-    return True
 
 
 def test_live_benchmark():
@@ -268,7 +253,6 @@ def test_live_benchmark():
     data = r.json()
     assert "live" in data and "live_equity_curve" in data
     assert "spy" in data or data.get("spy") is None
-    return True
 
 
 def test_run_executor_requires_ticker():
@@ -290,7 +274,6 @@ def test_run_executor_requires_ticker():
         assert r.status_code in (200, 400, 500), r.status_code
     finally:
         api_module.API_KEY = prev
-    return True
 
 
 def test_positions_detail():
@@ -302,7 +285,6 @@ def test_positions_detail():
     assert r.status_code == 200
     data = r.json()
     assert "positions" in data and "portfolio_value" in data
-    return True
 
 
 def test_divergence_analysis_no_backtest():
@@ -310,51 +292,7 @@ def test_divergence_analysis_no_backtest():
     from fastapi.testclient import TestClient
     app = get_app_with_test_db()
     client = TestClient(app)
-    r = client.get("/divergence-analysis?ticker=AAPL&strategy=Momentum")
+    # A ticker no other test backtests: they share one database, and AAPL has a
+    # saved run by now when the whole file is executed.
+    r = client.get("/divergence-analysis?ticker=ZZZZ&strategy=Momentum")
     assert r.status_code == 422
-    return True
-
-
-def main():
-    tests = [
-        ("GET /", test_root),
-        ("GET /portfolio", test_portfolio),
-        ("GET /trades", test_trades),
-        ("GET /portfolio-history", test_portfolio_history),
-        ("GET /performance", test_performance),
-        ("GET /backtest-results", test_backtest_results),
-        ("GET /monte-carlo", test_monte_carlo),
-        ("GET /available-pairs/{ticker}", test_available_pairs),
-        ("GET /pairs", test_pairs),
-        ("GET /pair-trades", test_pair_trades),
-        ("DELETE /trades/99999 (404)", test_delete_trade_404),
-        ("CORS", test_cors_headers),
-        ("POST /backtest", test_backtest_post),
-        ("GET /live-benchmark", test_live_benchmark),
-        ("POST /run-executor", test_run_executor_requires_ticker),
-        ("GET /positions-detail", test_positions_detail),
-        ("GET /divergence-analysis", test_divergence_analysis_no_backtest),
-    ]
-    print("=" * 60)
-    print("API ENDPOINT TESTS")
-    print("=" * 60)
-    failed = []
-    for name, fn in tests:
-        try:
-            fn()
-            print(f"  [PASS] {name}")
-        except Exception as e:
-            print(f"  [FAIL] {name}: {e}")
-            failed.append(name)
-    if os.path.exists(TEST_DB):
-        os.remove(TEST_DB)
-    print("=" * 60)
-    print(f"Result: {len(tests) - len(failed)}/{len(tests)} passed")
-    if failed:
-        print("Failed:", failed)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

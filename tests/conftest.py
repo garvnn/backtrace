@@ -3,8 +3,18 @@ Pytest configuration for BackTrace live invariant tests.
 """
 
 import os
+import tempfile
 
 import pytest
+
+# Both before any application import: live.api opens DB_PATH and live.executor loads
+# live/.env when imported, and neither overrides a variable that is already set.
+#
+# A fresh database per run, unless one is named, so a run never sees the last one's rows.
+if not os.environ.get("DB_PATH"):
+    os.environ["DB_PATH"] = os.path.join(tempfile.mkdtemp(prefix="backtrace-tests-"), "test.db")
+# No test may reach the real account. Tests that need keys set fake ones themselves.
+os.environ["ALPACA_API_KEY"] = os.environ["ALPACA_SECRET_KEY"] = ""
 
 LIVE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "live")
 

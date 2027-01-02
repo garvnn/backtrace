@@ -23,3 +23,5 @@ py-modules = ["trading_constants"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# A test that returns a bool instead of asserting can never fail.
+filterwarnings = ["error::pytest.PytestReturnNotNoneWarning"]

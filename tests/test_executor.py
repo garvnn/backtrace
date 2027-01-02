@@ -60,71 +60,6 @@ def _mock_data_client_failure():
     return client
 
 
-def run_executor_test_for_ticker(ticker, mock_trade=True, use_real_data=True):
-    """
-    Run executor flow for one ticker.
-    If mock_trade=True, no real orders are placed.
-    If use_real_data=False, we only test with mocked data (e.g. when no API keys).
-    Returns dict with keys: ticker, data_ok, signal_ok, executed_mock, error.
-    """
-    from strategies.momentum import MomentumStrategy
-    from live.executor import StrategyExecutor
-    import pandas as pd
-
-    result = {"ticker": ticker, "data_ok": False, "signal_ok": False, "executed_mock": False, "error": None}
-    db_path = tempfile.mktemp(suffix=".db", prefix="exec_test_")
-    try:
-        with patch.dict(os.environ, {"ALPACA_API_KEY": "test-key", "ALPACA_SECRET_KEY": "test-secret"}, clear=False):
-            with patch("live.executor.TradingClient", return_value=_mock_trading_client()):
-                with patch("live.executor.Database") as MockDB:
-                    mock_db_instance = MagicMock()
-                    mock_db_instance.get_last_executed_signal.return_value = None
-                    MockDB.return_value = mock_db_instance
-                    exec_module = __import__("executor", fromlist=["StrategyExecutor"])
-                    StrategyExecutor = exec_module.StrategyExecutor
-                    # Use test DB path so we don't touch real DB
-                    with patch.object(exec_module.StrategyExecutor, "__init__", wraps=StrategyExecutor.__init__) as w:
-                        pass
-                    strategy = MomentumStrategy()
-                    # Constructor needs real DB for get_last_executed_signal; use temp DB
-                    from live.database import Database
-                    test_db = Database(db_path)
-                    test_db.get_last_executed_signal = MagicMock(return_value=None)
-                    with patch("live.executor.Database", return_value=test_db):
-                        executor = StrategyExecutor(strategy, ticker=ticker)
-                    executor.trading_client = _mock_trading_client()
-                    executor.db = test_db
-        if use_real_data:
-            try:
-                data = executor.get_historical_data(days=90)
-            except Exception as e:
-                result["error"] = f"Data fetch: {e}"
-                return result
-            if data is None or (hasattr(data, "empty") and data.empty) or len(data) < 30:
-                result["error"] = "Insufficient data"
-                return result
-            result["data_ok"] = True
-        else:
-            # Fake data for offline test
-            data = pd.DataFrame({
-                "Open": [100] * 60, "High": [101] * 60, "Low": [99] * 60,
-                "Close": [100 + i * 0.5 for i in range(60)], "Volume": [1e6] * 60,
-            }, index=pd.date_range("2024-01-01", periods=60, freq="D"))
-            result["data_ok"] = True
-        signals = strategy.generate_signals(data)
-        current_signal = signals.iloc[-1]
-        result["signal_ok"] = current_signal in (0, 1)
-        # Execute with mock (no real order)
-        executor.execute_signal(current_signal, data)
-        result["executed_mock"] = True
-    except Exception as e:
-        result["error"] = str(e)
-    finally:
-        if os.path.exists(db_path):
-            os.remove(db_path)
-    return result
-
-
 def run_all_tickers_mock_only():
     """
     Run executor tests with fully mocked Alpaca (no API keys needed).
@@ -175,67 +110,25 @@ def run_all_tickers_mock_only():
     return results
 
 
-def run_with_real_data_if_available():
-    """
-    If ALPACA keys are set, run executor for one ticker (AAPL) with real data and mocked order.
-    Otherwise skip and return a single skipped result.
-    """
-    if not os.getenv("ALPACA_API_KEY") or not os.getenv("ALPACA_SECRET_KEY"):
-        return [{"ticker": "AAPL", "data_ok": False, "signal_ok": False, "executed_mock": False, "error": "No Alpaca keys; skipped real-data test"}]
-    from live.executor import StrategyExecutor
-    from strategies.momentum import MomentumStrategy
+def test_every_ticker_runs_end_to_end_with_a_mocked_broker():
+    for r in run_all_tickers_mock_only():
+        assert r["error"] is None and r["executed_mock"], r
+
+
+def test_error_handling_bad_ticker(tmp_path):
+    """No bars for a ticker: nothing is ordered, and the log says why."""
     from live.database import Database
-    import tempfile
-    fd, db_path = tempfile.mkstemp(suffix=".db")
-    os.close(fd)
-    r = {"ticker": "AAPL", "data_ok": False, "signal_ok": False, "executed_mock": False, "error": None}
-    try:
-        db = Database(db_path)
-        with patch("live.executor.TradingClient", return_value=_mock_trading_client()):
-            ex = StrategyExecutor(MomentumStrategy(), ticker="AAPL")
-        ex.trading_client = _mock_trading_client()
-        ex.db = db
-        data = ex.get_historical_data(days=90)
-        if data is None or (hasattr(data, "empty") and data.empty):
-            r["error"] = "No data returned"
-        elif len(data) < 30:
-            r["error"] = "Insufficient bars"
-        else:
-            r["data_ok"] = True
-            signals = ex.strategy.generate_signals(data)
-            r["signal_ok"] = True
-            ex.execute_signal(signals.iloc[-1], data)
-            r["executed_mock"] = True
-    except Exception as e:
-        r["error"] = str(e)
-    finally:
-        if os.path.exists(db_path):
-            os.remove(db_path)
-    return [r]
-
-
-def test_error_handling_bad_ticker():
-    """Test executor with invalid ticker (mocked empty data)."""
     from live.executor import StrategyExecutor
     from strategies.momentum import MomentumStrategy
-    with patch.dict(os.environ, {"ALPACA_API_KEY": "x", "ALPACA_SECRET_KEY": "y"}, clear=False):
-        with patch("live.executor.TradingClient", return_value=_mock_trading_client()):
-            with patch("live.executor.StockHistoricalDataClient", return_value=_mock_data_client_empty()):
-                from live.database import Database
-                fd, db_path = tempfile.mkstemp(suffix=".db")
-                os.close(fd)
-                db = Database(db_path)
-                try:
-                    ex = StrategyExecutor(MomentumStrategy(), ticker="INVALIDTICKER999")
-                    data = ex.get_historical_data(days=30)
-                    empty = data is None or (hasattr(data, "empty") and data.empty)
-                    return empty  # Expect empty data
-                except Exception:
-                    return True  # Or it may raise; both are acceptable
-                finally:
-                    if os.path.exists(db_path):
-                        os.remove(db_path)
-    return False
+    client = _mock_trading_client()
+    with patch.dict(os.environ, {"ALPACA_API_KEY": "x", "ALPACA_SECRET_KEY": "y"}, clear=False), \
+            patch("live.executor.TradingClient", return_value=client), \
+            patch("live.executor.StockHistoricalDataClient", return_value=_mock_data_client_empty()):
+        ex = StrategyExecutor(MomentumStrategy(), ticker="INVALIDTICKER999")
+        ex.db = Database(str(tmp_path / "t.db"))
+        ex.run()
+    assert not client.submit_order.called
+    assert ex.db.get_execution_logs()[0]["reason"] == "insufficient_data"
 
 
 def test_session_budget_caps_cumulative_spend_across_tickers():
@@ -289,49 +182,9 @@ def test_session_budget_caps_cumulative_spend_across_tickers():
         qty_b = calls[1].args[0].qty
         assert qty_a == 100, f"first buy should be full $10k/$100 = 100 shares, got {qty_a}"
         assert qty_b == 50, f"second buy should be capped to remaining $5k/$100 = 50 shares (not another {int(MAX_DOLLAR_PER_STOCK/100)}), got {qty_b}"
-        return True
     finally:
         if os.path.exists(db_path):
             os.remove(db_path)
-
-
-def main():
-    print("=" * 60)
-    print("EXECUTOR FULL TEST (Mocked Orders)")
-    print("=" * 60)
-    print("Running on all 10 SPY tickers with mocked Alpaca (no real orders)...")
-    results = run_all_tickers_mock_only()
-    for r in results:
-        status = "OK" if not r["error"] and r["data_ok"] and r["signal_ok"] else "FAIL/SKIP"
-        print(f"  {r['ticker']}: data={r['data_ok']}, signal={r['signal_ok']}, executed_mock={r['executed_mock']} — {status}" + (f" — {r['error']}" if r["error"] else ""))
-    print()
-    print("Real-data test (AAPL, if keys set)...")
-    real_results = run_with_real_data_if_available()
-    for r in real_results:
-        print(f"  {r['ticker']}: data_ok={r['data_ok']}, signal_ok={r['signal_ok']}, error={r['error']}")
-    print()
-    print("Error handling (bad ticker / empty data)...")
-    try:
-        bad_ok = test_error_handling_bad_ticker()
-        print(f"  Bad ticker handled: {bad_ok}")
-    except Exception as e:
-        print(f"  Bad ticker test error: {e}")
-    print()
-    print("Session budget caps cumulative spend across tickers...")
-    try:
-        budget_ok = test_session_budget_caps_cumulative_spend_across_tickers()
-        print(f"  Session budget capping correct: {budget_ok}")
-    except Exception as e:
-        print(f"  Session budget test error: {e}")
-    print("=" * 60)
-    passed = sum(1 for r in results if not r["error"] and r["data_ok"] and r["signal_ok"])
-    print(f"Summary: {passed}/{len(results)} tickers passed (mock mode)")
-    print("=" * 60)
-    return 0 if passed >= len(results) else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
 
 
 def _account(portfolio_value, cash):
@@ -402,7 +255,6 @@ def test_snapshot_refused_when_value_omits_positions():
         ), "the refusal must be recorded in execution_logs"
     finally:
         os.path.exists(db_path) and os.remove(db_path)
-    return True
 
 
 def test_snapshot_retry_rescues_a_mid_mark_reading():
@@ -428,7 +280,6 @@ def test_snapshot_retry_rescues_a_mid_mark_reading():
         assert abs(float(history[0][3]) - 105_669.41) < 0.01, "the good read must be the one stored"
     finally:
         os.path.exists(db_path) and os.remove(db_path)
-    return True
 
 
 def test_healthy_snapshot_written_normally():
@@ -449,7 +300,6 @@ def test_healthy_snapshot_written_normally():
         assert len(db.get_portfolio_history()) == 1
     finally:
         os.path.exists(db_path) and os.remove(db_path)
-    return True
 
 
 # --- guarded pair execution ---------------------------------------------------
@@ -506,7 +356,6 @@ def test_pair_legs_both_submitted_on_success():
         assert "PAIR_INTENT" in _actions(db), "intent must be recorded before submitting"
     finally:
         os.path.exists(db_path) and os.remove(db_path)
-    return True
 
 
 def test_leg_a_is_unwound_when_leg_b_is_rejected():
@@ -550,7 +399,6 @@ def test_leg_a_is_unwound_when_leg_b_is_rejected():
         assert details["naked_position_possible"] is False
     finally:
         os.path.exists(db_path) and os.remove(db_path)
-    return True
 
 
 def test_unfilled_leg_a_is_cancelled_rather_than_flattened():
@@ -582,7 +430,6 @@ def test_unfilled_leg_a_is_cancelled_rather_than_flattened():
         assert details["naked_position_possible"] is False
     finally:
         os.path.exists(db_path) and os.remove(db_path)
-    return True
 
 
 def test_unshortable_leg_blocks_the_whole_pair():
@@ -606,7 +453,6 @@ def test_unshortable_leg_blocks_the_whole_pair():
         assert "NO_TRADE" in _actions(db)
     finally:
         os.path.exists(db_path) and os.remove(db_path)
-    return True
 
 
 def test_naked_position_is_flagged_when_unwind_also_fails():
@@ -639,7 +485,6 @@ def test_naked_position_is_flagged_when_unwind_also_fails():
         assert details["naked_position_possible"] is True
     finally:
         os.path.exists(db_path) and os.remove(db_path)
-    return True
 
 
 def test_unreadable_asset_record_does_not_block_trading():
@@ -660,4 +505,3 @@ def test_unreadable_asset_record_does_not_block_trading():
         assert a and b
     finally:
         os.path.exists(db_path) and os.remove(db_path)
-    return True

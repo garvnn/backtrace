@@ -148,7 +148,7 @@ def test_cash_never_negative(db):
     """
     snapshot = get_latest_snapshot(db)
     if snapshot is None:
-        flag("no portfolio snapshots in DB")
+        pytest.skip("no recorded snapshots; point DB_PATH at a copy of a real database")
 
     cash = float(snapshot[4])
     passed = cash >= 0
@@ -164,7 +164,7 @@ def test_portfolio_value_equals_cash_plus_positions(db):
     """
     snapshot = get_latest_snapshot(db)
     if snapshot is None:
-        flag("no portfolio snapshots in DB")
+        pytest.skip("no recorded snapshots; point DB_PATH at a copy of a real database")
 
     portfolio_value = float(snapshot[3])
     cash = float(snapshot[4])
@@ -267,7 +267,7 @@ def test_position_cap_respected(db):
     """
     snapshot = get_latest_snapshot(db)
     if snapshot is None:
-        flag("no portfolio snapshots in DB")
+        pytest.skip("no recorded snapshots; point DB_PATH at a copy of a real database")
 
     positions_raw = snapshot[5]
     positions = json.loads(positions_raw) if positions_raw else {}
