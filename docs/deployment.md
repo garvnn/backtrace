@@ -19,8 +19,9 @@ Production runs `e17fa4c`. This version is five branches, each built on the one 
 merge would be another restart to verify. The last branch contains the other four, so merging it also
 marks PR 4 as merged. Use a merge commit, not a squash, to keep the history.
 
-Upgrading has been rehearsed from `main` and from each branch in the table, so releasing them one
-at a time is also safe.
+The database upgrade has been rehearsed from `main` and from each branch in the table. If they are released
+separately anyway, **never release branch 4 without 5**: the last branch also carries a package without which
+the scheduler in branch 4 does not start.
 
 ### What changes about trading
 

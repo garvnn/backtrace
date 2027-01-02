@@ -110,5 +110,8 @@ one fails `/health`, which emails the owner.
 - The first version of the new account check reported a problem on every evening that placed an order, about
   one in three. An alarm like that gets ignored. It was caught before release.
 - The old dashboard showed a failed request as $0. It now says that the request failed.
+- Pinning the dependencies dropped `pytz`, which the Alpaca library needs and does not declare. The
+  development tools install it too, so every local check passed. In production the site would have started and
+  the scheduler would not. CI now loads every production module with only production's packages.
 - On the first start after an upgrade, the scheduler and the API open the database together, and the one
   that lost the race failed with "database is locked". A test found this before release. It now waits.
