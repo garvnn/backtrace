@@ -4,9 +4,9 @@ Downloads stock data from Yahoo Finance and caches it locally.
 """
 
 import os
+
 import pandas as pd
 import yfinance as yf
-
 
 from data.symbols import to_yahoo
 
@@ -33,11 +33,13 @@ def load_data(ticker, start_date, end_date):
     # Suffix _adj: auto-adjusted OHLC (split/dividend) for parity with live Alpaca adjustment=all
     cache_file = os.path.join(CACHE_DIR, f"{ticker}_{start_date}_{end_date}_adj.csv")
     
+    df = None
     if os.path.exists(cache_file):
         print(f"Loading {ticker} from cache...")
         df = pd.read_csv(cache_file, index_col=0, parse_dates=True)
         df = df.apply(pd.to_numeric, errors='coerce')
-    else:
+    # An empty file was left by the version that cached failed downloads.
+    if df is None or df.empty:
         # Yahoo spells class shares BRK-B where Alpaca spells them BRK.B, and
         # returns an empty frame rather than raising on a symbol it does not
         # know - so the dot form failed silently.
@@ -49,6 +51,11 @@ def load_data(ticker, start_date, end_date):
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
 
+        # Yahoo answers a failed or unknown request with an empty frame, not an
+        # error. Caching that made one bad minute permanent for the date range.
+        if df.empty:
+            print(f"No data for {ticker}; not cached")
+            return df
         df.to_csv(cache_file)
         print(f"Saved to cache: {cache_file}")
     

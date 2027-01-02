@@ -14,9 +14,8 @@ position sizing changed between runs, not the parameters - commit 4c2d59c,
 "Cap batch position sizing against real cash", altered how much capital each
 entry deploys. Nothing recorded which version of the engine produced which row.
 
-/divergence-analysis then selected results[0] and compared live performance
-against it, so which arbitrary row happened to sort first set the magnitude of
-the project's headline number.
+The comparison with live then took whichever row sorted first, so an arbitrary choice set
+the size of the headline number.
 
 The fingerprint hashes every file whose contents change what a backtest returns.
 Runs with different fingerprints are not comparable and should not be silently
@@ -30,16 +29,19 @@ import os
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# Every file that can change a backtest's output. Sizing lives in the engine and
-# in trading_constants; signal generation in strategies; the price series itself
-# in the loader (adjustment settings, caching, vendor).
+# Every file that can change a backtest's output: the engines, sizing and the trade
+# decision, signal generation, and the loader that supplies prices (adjustment
+# settings, caching, vendor). Sizing moved to trading/sizing.py in 3b9d309 and was
+# missing here until the portfolio engine was added, so a sizing change in between
+# would not have shown.
 FINGERPRINTED_FILES = (
     "engine/backtest_engine.py",
+    "engine/portfolio_backtest.py",
+    "trading/sizing.py",
+    "trading/decision.py",
     "strategies/base.py",
     "strategies/momentum.py",
-    "strategies/naming.py",
     "data/symbols.py",
-    "strategies/stat_arb.py",
     "trading_constants.py",
     "data/loader.py",
 )
@@ -52,7 +54,7 @@ def backtest_fingerprint(refresh: bool = False) -> str:
     Short stable hash of the backtest-determining source files.
 
     Cached per process: these files do not change while the server runs, and a
-    backtest run is not the place to be reading seven files off disk.
+    backtest run is not the place to be reading files off disk.
     """
     global _cached
     if _cached is not None and not refresh:
@@ -66,8 +68,7 @@ def backtest_fingerprint(refresh: bool = False) -> str:
             with open(path, "rb") as f:
                 h.update(f.read())
         except OSError:
-            # A missing file is itself part of the identity - a run without
-            # stat_arb.py is not the same as a run with it.
+            # A missing file is part of the identity too.
             h.update(b"<missing>")
     _cached = h.hexdigest()[:12]
     return _cached

@@ -177,16 +177,21 @@ def classify_series(points):
     Returns a list the same length as points, each entry a dict with "status"
     (OK or a reason) and "index". Callers exclude non-OK rows from equity
     metrics; nothing is mutated or removed.
+
+    Dropped positions are judged against the last healthy row, not the row before.
+    Snapshots used to be written once per ticker, so 2026-07-07 left ten bad rows in a
+    run, and each after the first had a bad row as its neighbour and passed.
     """
     out = []
+    previous = None
     for i, row in enumerate(points):
-        previous = points[i - 1] if i > 0 else None
         if looks_like_dropped_positions(row, previous):
             status = EMPTY_POSITIONS_VALUE_IS_CASH
         elif is_isolated_spike(points, i):
             status = ISOLATED_SPIKE
         else:
             status = OK
+            previous = row
         out.append({"index": i, "status": status, "timestamp": row.get("timestamp")})
     return out
 
@@ -201,7 +206,7 @@ def clean_series(points):
     """
     labels = classify_series(points)
     kept, excluded = [], []
-    for row, label in zip(points, labels):
+    for row, label in zip(points, labels, strict=True):
         if label["status"] == OK:
             kept.append(row)
         else:

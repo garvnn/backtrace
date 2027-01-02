@@ -27,11 +27,15 @@ PRIVATE_DIR = os.path.join(ROOT, "data", "private")
 DEFAULT_API = os.getenv("BACKTRACE_API_URL", "https://backtrace-production.up.railway.app")
 FILES = ("railway_trades.json", "railway_snapshots.json", "alpaca_orders.json",
          "alpaca_activities.json")
+# Added later; older exports lack it. scripts/rehearse_deploy.py and the study need it.
+OPTIONAL_FILES = ("railway_execution_logs.json",)
 
 
 # --------------------------------------------------------------------------- export
 
 def _get_json(url):
+    if not url.startswith(("https://", "http://localhost", "http://127.0.0.1")):
+        sys.exit(f"Not an https address: {url}")
     req = urllib.request.Request(url, headers={"Accept": "application/json",
                                                "User-Agent": "backtrace-reconcile"})
     with urllib.request.urlopen(req, timeout=120) as resp:
@@ -48,39 +52,20 @@ def _alpaca_client():
     return TradingClient(key, secret, paper=True)
 
 
-def fetch_alpaca_orders(client, since):
-    from alpaca.trading.enums import QueryOrderStatus
-    from alpaca.trading.requests import GetOrdersRequest
-    orders, seen, after = [], set(), since
-    while True:
-        batch = client.get_orders(GetOrdersRequest(
-            status=QueryOrderStatus.ALL, after=after, limit=500, direction="asc", nested=False))
-        new = [o for o in batch if str(o.id) not in seen]
-        if not new:
-            break
-        for o in new:
-            seen.add(str(o.id))
-            orders.append(o.model_dump(mode="json"))
-        after = new[-1].submitted_at
-        if len(batch) < 500:
-            break
-    return orders
-
-
-def fetch_alpaca_activities(client, since):
-    acts, token = [], None
-    while True:
-        params = {"direction": "asc", "page_size": 100, "after": since.isoformat()}
-        if token:
-            params["page_token"] = token
-        batch = client.get("/account/activities", params)
-        if not batch:
-            break
-        acts.extend(batch)
-        token = batch[-1]["id"]
-        if len(batch) < 100:
-            break
-    return acts
+def fetch_execution_logs(api_url, trades):
+    """
+    All decision logs. The endpoint caps a request at 1,000 rows, so ask per ticker:
+    one ticker gets one row per run, which keeps each request well under the cap.
+    """
+    from live.scheduler import TOP_10_SPY
+    tickers = sorted(set(TOP_10_SPY) | {t["ticker"] for t in trades})
+    logs = {}
+    for ticker in tickers:
+        rows = _get_json(f"{api_url}/execution-logs?ticker={ticker}&limit=1000")["execution_logs"]
+        if len(rows) >= 1000:
+            sys.exit(f"{ticker}: 1,000 decision logs returned, the endpoint cap; history is cut off.")
+        logs.update({r["id"]: r for r in rows})
+    return sorted(logs.values(), key=lambda r: r["id"])
 
 
 def _sha256(path):
@@ -96,16 +81,18 @@ def export(api_url, since):
     print(f"Railway: {api_url}")
     trades = _get_json(f"{api_url}/trades")["trades"]
     snapshots = _get_json(f"{api_url}/portfolio-history")["history"]
-    print(f"  {len(trades)} trades, {len(snapshots)} snapshots")
+    logs = fetch_execution_logs(api_url, trades)
+    print(f"  {len(trades)} trades, {len(snapshots)} snapshots, {len(logs)} decision logs")
 
+    from live.broker_sync import fetch_activities, fetch_orders
     client = _alpaca_client()
-    orders = fetch_alpaca_orders(client, since)
-    activities = fetch_alpaca_activities(client, since)
+    orders = fetch_orders(client, since)
+    activities = fetch_activities(client, since)
     print(f"Alpaca (since {since.date()}): {len(orders)} orders, {len(activities)} activities")
 
     out = os.path.join(PRIVATE_DIR, f"history-{fetched_at.strftime('%Y%m%dT%H%M%SZ')}")
     os.makedirs(out)
-    payloads = dict(zip(FILES, (trades, snapshots, orders, activities)))
+    payloads = dict(zip(FILES + OPTIONAL_FILES, (trades, snapshots, orders, activities, logs), strict=True))
     manifest = {"fetched_at": fetched_at.isoformat(), "railway_api": api_url,
                 "alpaca_since": since.isoformat(), "files": {}}
     for name, data in payloads.items():
@@ -116,7 +103,7 @@ def export(api_url, since):
     mpath = os.path.join(out, "manifest.json")
     with open(mpath, "w") as f:
         json.dump(manifest, f, indent=2)
-    for name in (*FILES, "manifest.json"):
+    for name in (*payloads, "manifest.json"):
         os.chmod(os.path.join(out, name), stat.S_IRUSR | stat.S_IRGRP)
     print(f"Wrote {out} (read-only)")
     return out
@@ -128,7 +115,7 @@ def load_export(path):
     with open(os.path.join(path, "manifest.json")) as f:
         manifest = json.load(f)
     data = {}
-    for name in FILES:
+    for name in FILES + tuple(n for n in OPTIONAL_FILES if n in manifest["files"]):
         fpath = os.path.join(path, name)
         if _sha256(fpath) != manifest["files"][name]["sha256"]:
             sys.exit(f"{name} does not match its manifest hash; the export was modified.")

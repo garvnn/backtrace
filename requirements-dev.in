@@ -1,0 +1,13 @@
+# Production, plus the study, research, tests and checks.
+-r requirements.txt
+
+# scripts/divergence_study.py and research/
+yfinance
+statsmodels==0.14.6
+
+# Tests and checks
+httpx==0.28.1
+pip-audit==2.10.1
+pip-tools
+pytest
+ruff==0.14.10

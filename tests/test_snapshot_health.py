@@ -89,9 +89,9 @@ def test_negative_cash_still_reconciles():
 def test_production_defect_is_identified():
     points = production_window()
     labels = classify_series(points)
-    statuses = [l["status"] for l in labels]
+    statuses = [x["status"] for x in labels]
     assert statuses.count(OK) == len(points) - 1
-    bad = [l for l in labels if l["status"] != OK]
+    bad = [x for x in labels if x["status"] != OK]
     assert len(bad) == 1
     assert bad[0]["timestamp"] == "2026-07-07"
     assert bad[0]["status"] == EMPTY_POSITIONS_VALUE_IS_CASH
@@ -133,7 +133,7 @@ def test_a_real_liquidation_is_not_flagged():
         _row("2026-07-08", 105_710.00, 105_710.00, {}),
     ]
     labels = classify_series(rows)
-    assert [l["status"] for l in labels] == [OK, OK, OK]
+    assert [x["status"] for x in labels] == [OK, OK, OK]
 
 
 def test_a_real_sustained_decline_is_not_flagged():
@@ -145,7 +145,7 @@ def test_a_real_sustained_decline_is_not_flagged():
         _row("2026-07-07", 58_000.0, 20_000.0, HELD),
     ]
     labels = classify_series(rows)
-    assert all(l["status"] == OK for l in labels), "a real drawdown must survive"
+    assert all(x["status"] == OK for x in labels), "a real drawdown must survive"
     kept, excluded = clean_series(rows)
     assert len(kept) == 5 and excluded == []
 
@@ -184,3 +184,15 @@ def test_empty_and_single_point_series_are_safe():
     one = [_row("2026-07-07", 100.0, 100.0, {})]
     kept, excluded = clean_series(one)
     assert len(kept) == 1 and excluded == []
+
+
+def test_a_run_of_defective_rows_is_excluded_whole():
+    """2026-07-07 wrote ten, one per ticker."""
+    healthy = {"timestamp": "2026-07-06T20:30:09", "portfolio_value": 105669.41,
+               "cash": 43135.35, "positions": {"AAPL": 36, "XOM": 65}}
+    bad = [{"timestamp": f"2026-07-07T20:30:{i:02d}", "portfolio_value": 43135.33,
+            "cash": 43135.33, "positions": {}} for i in range(10)]
+    after = {**healthy, "timestamp": "2026-07-08T20:30:00", "portfolio_value": 105987.51}
+    kept, excluded = clean_series([healthy, *bad, after])
+    assert kept == [healthy, after]
+    assert len(excluded) == 10

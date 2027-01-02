@@ -1,0 +1,71 @@
+.chart { position: relative; min-width: 0; }
+.plot { position: relative; }
+.plot svg { display: block; max-width: 100%; touch-action: pan-y; }
+.plot svg:focus-visible { border-radius: 4px; }
+
+.grid { stroke: var(--hairline); }
+.baseline { stroke: var(--axis); }
+.crosshair { stroke: var(--ink-2); }
+.leader { stroke: var(--axis); fill: none; }
+.reference { stroke: var(--ink-2); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.tick { fill: var(--ink-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.end-label { fill: var(--ink-2); font-size: 13px; }
+.end-label .strong { fill: var(--ink); }
+
+.line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.dot { stroke: var(--surface); stroke-width: 2; paint-order: stroke; }
+.line.backtest { stroke: var(--backtest); } .dot.backtest { fill: var(--backtest); } .key.backtest { background: var(--backtest); }
+.line.live { stroke: var(--live); }         .dot.live { fill: var(--live); }         .key.live { background: var(--live); }
+.line.context { stroke: var(--context); }   .dot.context { fill: var(--context); }   .key.context { background: var(--context); }
+.line.gap { stroke: var(--gap); }           .dot.gap { fill: var(--gap); }           .key.gap { background: var(--gap); }
+
+.bar .hit { fill: transparent; }
+.bar .fill { fill: var(--gap); }
+.bar.hot .fill { opacity: 0.75; }
+.bar:focus { outline: none; }
+.bar:focus-visible .hit { stroke: var(--accent); stroke-width: 2; }
+
+.legend { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 20px; padding: 0; font-size: 14px; color: var(--ink-2); }
+.key { display: inline-block; width: 16px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 8px; }
+
+.tooltip { position: absolute; top: 8px; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 8px 12px; font-size: 13px; box-shadow: 0 2px 8px rgb(0 0 0 / 0.12); color: var(--ink-2); white-space: nowrap; z-index: 1; }
+.tooltip strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+.card .tooltip p { margin: 0 0 2px; }
+.card .tooltip ul { list-style: none; margin: 0; padding: 0; }
+
+.as-table { margin-top: 12px; font-size: 14px; }
+.as-table summary { color: var(--ink-2); cursor: pointer; width: max-content; }
+.as-table[open] summary { margin-bottom: 8px; }
+
+/* ---- what the gap is made of ---- */
+.attribution th[scope='row'] { color: var(--ink); font-weight: 400; width: 34%; }
+.attribution tfoot > tr > * { border-bottom: 0; border-top: 1px solid var(--axis); font-weight: 650; }
+.attribution .bars { width: 32%; padding-right: 20px; vertical-align: middle; }
+.attribution thead .bars { font-size: 13px; }
+.attribution thead .bars span { display: inline-block; width: 50%; }
+.attribution thead .bars span + span { text-align: right; }
+.track { position: relative; height: 20px; }
+.track i { position: absolute; }
+.track .effect { top: 3px; height: 14px; background: var(--gap); }
+.track .effect.left { border-radius: 4px 0 0 4px; }
+.track .effect.right { border-radius: 0 4px 4px 0; }
+.track .interval { top: 9px; height: 2px; background: var(--gap-wash); }
+.track .zero { top: -8px; bottom: -8px; width: 1px; background: var(--axis); }
+
+/* On a phone each bar gets a line of its own, under its name and number. */
+@media (max-width: 760px) {
+  .attribution thead th:first-child, .attribution thead .number { display: none; }
+  .attribution tr { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; border-bottom: 1px solid var(--hairline); padding: 8px 0; }
+  .attribution tr > * { border: 0; padding: 0; }
+  .attribution th[scope='row'] { width: auto; }
+  .attribution .bars { width: auto; grid-column: 1 / -1; order: 1; padding: 4px 0 0; }
+  .attribution thead tr, .attribution tfoot tr { border-bottom: 0; }
+  .attribution tfoot .bars { display: none; }
+  .attribution tfoot > tr > * { border-top: 0; }
+  .track .zero { top: 0; bottom: 0; }
+}
+
+@media (forced-colors: active) {
+  .track .effect, .key { background: CanvasText; }
+  .line { stroke: CanvasText; }
+}

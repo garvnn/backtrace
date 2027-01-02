@@ -5,6 +5,7 @@ Buy assets with positive past returns.
 
 
 import pandas as pd
+
 from strategies.base import Strategy
 
 

@@ -1,240 +1,146 @@
 # BackTrace
 
-Compares backtested trading strategies against live paper trading execution to measure real-world performance differences.
+[![CI](https://github.com/garvnn/backtrace/actions/workflows/ci.yml/badge.svg)](https://github.com/garvnn/backtrace/actions/workflows/ci.yml)
 
-## Overview
+**How far does live paper trading drift from its backtest, and why?** BackTrace runs one strategy both ways,
+over the same days and from the same starting account, then traces the gap to its causes.
 
-BackTrace runs the same strategy in two modes: **backtesting** on historical data (Yahoo) and **live paper trading** via Alpaca, then measures the gap between them. A dashboard and API support side-by-side comparison and automated daily execution across a ten-name universe.
+Trading is on paper only, through Alpaca. No real money is involved anywhere in this project.
 
-The two vendors are deliberate. Backtesting on Yahoo and trading on Alpaca is what makes the vendor component of the backtest/live gap measurable at all — `analytics/divergence.py` pulls Alpaca bars specifically to quantify it against Yahoo's. The cost is a symbol-mapping layer (`data/symbols.py`), since the two disagree on how to spell a class share.
+**[Live dashboard](https://backtrace-alpha.vercel.app)** · [Full write-up](docs/divergence.md) · [What went wrong](docs/incidents.md)
 
-**Tech stack:** Python (backtest engine), FastAPI (API), SQLite (state), React + Recharts (dashboard), Alpaca API (paper trading), APScheduler (daily runs).
+## Result
 
-**Features:**
-- Monte Carlo simulation on backtest equity curves
-- Two contrasting strategies: single-name trend (Momentum) and pairs (Stat Arb)
-- Automated daily execution at market close (4:30 PM ET)
-- Backtest vs live performance comparison in one interface
-- Execution decision logs (trade + no-trade reasons with diagnostics)
+| March 17 to December 31, 2026 | |
+|---|---|
+| Live paper account | **−0.49%** |
+| Backtest, same start and same rules | **+1.65%** |
+| Gap | **−213 bp**, 95% interval −862 to +431 |
+| SPY, for context | +9.04% |
 
-## Strategies Implemented
+Live did worse than its backtest, but nine months is too short to say that it would keep doing so: the
+interval includes zero. The strategy lost to SPY either way. What the project shows is where the gap came
+from:
 
-1. **Momentum** — 6-month lookback: long when 6-month return is positive, otherwise flat/cash. Runs live.
-2. **Statistical Arbitrage** — Pairs trading on configured equity pairs (e.g. AAPL/MSFT, GOOGL/META) using spread mean reversion. Backtest only.
+| Cause | bp |
+|---|---:|
+| Software defects (five, each traced) | −154 |
+| Fill prices versus the official open | −89 |
+| The backtest's assumed 10 bp cost, which paper trading does not charge | +82 |
+| Dividends the paper account did not pay | −46 |
+| Price vendor, Alpaca versus Yahoo | +1 |
+| Unexplained | −8 |
 
-An earlier MA Crossover strategy was retired. It never traded live; historical rows that carry
-its name (or its older key, `MeanReversion`) still resolve through `strategies/naming.py`.
+The largest single cause was one evening when the broker returned an empty list of holdings and the software
+bought four stocks it already owned.
 
-## Results
+**Why believe the split?** Before attributing anything, the simulation has to reproduce what the account
+did. It matches all 1,960 logged signals and all 81 order decisions, 74 of them from the strategy's rules
+alone. Separately, replaying Alpaca's own fills, dividends and fees explains the recorded holdings on 203 of
+204 days and the final cash to the cent. The one exception is that evening.
 
-### The live track record
+## How it works
 
-Paper trading has run unattended on Railway since March 2026. As of **2026-08-25**:
+```mermaid
+flowchart LR
+  A[Alpaca paper account] <-->|orders, fills| S[Scheduler<br>weekdays 16:30 New York]
+  S --> D[(SQLite<br>append-only records)]
+  D --> P[Read-only API] --> W[Dashboard]
+  D -->|export| V[Divergence study<br>offline]
+  A -->|export| V
+  Y[Yahoo prices] --> V
+  V -->|divergence.json| P
+```
+
+- **Strategy:** Momentum. Hold a stock if it is up over the last 120 sessions, otherwise hold cash. Ten large
+  US stocks share one pot of cash.
+- **Each weekday at 16:30** the scheduler copies the broker's records, decides, and places orders that fill at
+  the next open.
+- **The backtest and the live system share their code** for deciding (`trading/decision.py`) and for
+  sizing (`trading/sizing.py`).
+- **Records cannot be rewritten.** The database refuses deletes and overwrites. A value recovered later is
+  labelled with its source.
+- **Failures are visible.** Every session has a row, even if the run failed or never started. `/health` fails
+  when the scheduler goes quiet, and a scheduled check emails the owner.
+
+| Folder | |
+|---|---|
+| `live/` | Scheduler, executor, order recovery, broker sync, health, API |
+| `engine/`, `strategies/`, `trading/` | Backtests, the signal, and the shared decision and sizing |
+| `analytics/` | Reconciliation and attribution |
+| `frontend/` | Dashboard |
+| `scripts/` | Commands for an operator |
+| `research/` | Statistical Arbitrage and other studies. Never traded |
+
+## Run it
+
+Needs Python 3.13 and Node 24.
+
+```bash
+git clone https://github.com/garvnn/backtrace.git && cd backtrace
+python3.13 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+The tests need no keys and no network. To see the dashboard with the published study:
+
+```bash
+uvicorn live.api:app
+```
+
+```bash
+cd frontend && npm ci && npm start
+```
+
+It opens on http://localhost:3000. A new database has no account or orders yet, and the health page says that
+the scheduler has never run.
+
+To trade on your own **paper** account, copy `live/.env.example` to `live/.env`, add your keys, and run
+`python -m live.scheduler`. The other settings are explained in that file.
+
+### Reproducing the study
+
+```bash
+python -m scripts.reconcile_history export      # copy both records, read-only
+python -m scripts.reconcile_history reconcile   # do they agree?
+python -m scripts.divergence_study fetch        # market prices
+python -m scripts.divergence_study run          # the numbers above
+```
+
+`reconcile` and `run` are offline and work from the saved, hashed files. The inputs behind the published numbers are private,
+because the data vendors forbid sharing them, so you can check the method and the code but not rerun those exact
+numbers.
+
+## API
+
+Read-only. Nothing in it can trade, write or start a computation.
 
 | | |
 |---|---|
-| Trading days | 118 (2026-03-17 → 2026-08-28, no gaps) |
-| Account snapshots | 1,174 (1 excluded, see below) |
-| Orders submitted | 45 |
-| Universe | 10 largest SPY holdings |
-| Strategy | Momentum (120-day lookback), long/flat |
-| Live return | **+2.75%** (103,652.54 → 106,501.42) |
-| Max drawdown | **−7.04%** (2026-05-14 → 2026-06-25) |
+| `/health` | Is it working? Answers 503 if not, with the reason |
+| `/divergence` | The published study |
+| `/account` | The paper account, as last read by the scheduler |
+| `/orders` `/trades` `/execution-logs` | Orders and decisions, including decisions not to trade |
+| `/runs` `/reconciliation` `/portfolio-history` | Each run, whether the records agree, and every snapshot |
 
-The return is measured from the **first snapshot**, not from the configured $100,000 starting
-capital. Those differ — the account had already drifted before the first snapshot was written —
-so measuring against the configured number credits the strategy with $3,652 of history that
-predates the record. `/performance` and `/live-benchmark` now agree because both measure the
-same window.
+## Limits
 
-The drawdown figure is the one worth explaining. Measured over the raw snapshots it reads
-−61.24%, and that number is an artifact of a single defective row on 2026-07-07: at 16:30 ET
-Alpaca returned `portfolio_value == cash` with no positions, between two days holding six
-positions worth ~$105k. Snapshots are now checked against the marked value of what is held
-before being written (`live/snapshot_health.py`), and historical rows of that shape are excluded
-from metrics rather than deleted: 1 row of 1,174. With it excluded the real figure is −7.04%,
-which is what a long/flat momentum strategy on ten large-cap names actually did over six weeks.
-Reproduce either with:
+- One strategy, one account, nine months. Paper fills are Alpaca's simulation, not a real market's.
+- The ten stocks are large today, which flatters both returns. It affects both sides, so the gap less.
+- META purchases are on hold by decision, so live differs from the backtest there on purpose.
+- The split between causes is approximate because they interact. The total is exact.
 
-```bash
-python -m scripts.diagnose_drawdown --url <your-api-url>
-```
+## More
 
-which prints both, names the excluded row, and does not delete it.
-
-### The divergence figure
-
-**Not yet reported.** The attribution machinery exists (`analytics/divergence.py`, with
-bootstrap confidence intervals from `analytics/bootstrap.py`), and the live equity
-curve above is trustworthy — it is Alpaca's own account value, so it reflects whatever actually
-filled. What is missing is *per-trade* attribution: all 45 orders were recorded at submission
-and never polled again, so the trades table holds decision-time reference prices, not fills.
-Reconciliation now runs at the start of each daily job, so trades from here forward carry a
-terminal status and a real `filled_avg_price`; the 45 historical ones cannot be recovered.
-
-The intended output, once enough reconciled trades accumulate:
-
-```
-Over N trading days, M reconciled trades, 10-name universe:
-Momentum (120d) returned +A.A% live vs +B.B% backtested — a gap of −C.C% ± D.D%
-
-Attribution:
-  −x.x%   execution timing (T+1 open fills vs. same-bar close)
-  −x.x%   transaction cost
-  −x.x%   data vendor (Alpaca IEX vs. Yahoo consolidated closes)
-  −x.x%   unexplained
-```
-
-No backtest number is quoted here yet, deliberately. The database holds 27 saved runs of
-Momentum on AAPL over the same window reporting three different answers (+29.65% and +3.84%,
-all at 49 trades) because the sizing code changed between them and nothing recorded which
-version produced which row. Saved runs now carry a fingerprint of the code that produced them
-and results from different code are no longer comparable; the number will be quoted once a run
-under the current engine exists.
-
-## Known gaps
-
-Tracked honestly rather than described as working.
-
-- Stat Arb's pair universe defaults to hand-picked sector groupings until `pairs_finder.py` is
-  run. `GET /available-pairs/{ticker}` reports which universe is active, so this is visible
-  rather than implied, but the tested set is not checked in.
-
-Fixed gaps, and how each was diagnosed, are in the git history.
-
-## What This Demonstrates
-
-- **Validation of backtests:** Backtest results are theoretical; live execution reveals whether they hold under real orders and market conditions.
-- **Transaction costs and timing:** Execution costs and fill timing can change realized returns relative to backtest assumptions.
-- **Real-world constraints:** Slippage, liquidity, and order execution differ from idealized backtest assumptions; comparing backtest vs live quantifies that gap.
-
-## Technical Implementation
-
-- **Backend:** FastAPI, SQLite (positions and run history), Alpaca API for paper orders and market data.
-- **Frontend:** React, Recharts for equity curves and comparison charts.
-- **Automation:** APScheduler triggers a daily job at 4:30 PM ET (after US market close); the job runs Momentum on the top 10 SPY tickers, then places DAY market orders that queue to the next open. Stat Arb is backtest-only — the scheduler does not run it live.
-- **Features:** Monte Carlo simulation (API endpoint), multi-ticker runs, backtest engine with configurable transaction costs.
-
-## Project Structure
-
-```
-backtrace/
-├── data/              # Data loading and caching
-├── strategies/        # Trading strategy implementations
-├── engine/            # Backtesting execution engine
-├── analytics/         # Performance metrics (Sharpe, drawdown, Monte Carlo)
-├── trading/           # Position sizing shared by backtest and live
-├── live/              # Paper trading service: API, scheduler, executor, SQLite DB
-├── scripts/           # One-off CLI tools (diagnostics, reconciliation, reset)
-├── tests/             # pytest suite
-└── frontend/          # React dashboard
-```
-
-## Setup
-
-### Installation
-
-```bash
-git clone https://github.com/garvnn/backtrace.git
-cd backtrace
-python3 -m venv venv
-source venv/bin/activate   # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-```
-
-For the dashboard, install frontend dependencies:
-
-```bash
-cd frontend && npm install && cd ..
-```
-
-### Running locally
-
-1. **Backtest only (no live trading):**
-   ```bash
-   python -m scripts.long_history_backtest --ticker AAPL --start 2015-01-01
-   ```
-   Run Python entry points from the project root as modules (`python -m ...`) so the packages resolve.
-
-2. **Live module (API + dashboard):**
-   - Create `live/.env` with `ALPACA_API_KEY` and `ALPACA_SECRET_KEY` (paper keys from [Alpaca](https://app.alpaca.markets/paper/dashboard/apis)).
-   - Optional: `BACKTRACE_API_KEY` enables the write endpoints (`POST /run-executor`,
-     `DELETE /trades/{id}`), which are otherwise disabled. Callers send it as `X-API-Key`.
-     Leave it unset in a public deployment — a browser button cannot hold a secret, so the
-     dashboard's "Run Strategy" button is deliberately inert there. The scheduler places the
-     real trades on its own.
-   - Optional: `ALLOWED_ORIGINS`, a comma-separated list of frontend origins. Defaults to `*`.
-   - From project root:
-     ```bash
-     uvicorn live.api:app --reload
-     ```
-   - In another terminal, from project root:
-     ```bash
-     cd frontend && npm start
-     ```
-   - Open the dashboard (e.g. http://localhost:3000) and use the API (e.g. http://localhost:8000).
-
-3. **Daily automated execution:**
-   ```bash
-   python -m live.scheduler
-   ```
-   Runs every weekday at 4:30 PM ET. To test without waiting, uncomment the optional test job in `live/scheduler.py` (runs once shortly after start), then comment it back out for production. Stop with **Ctrl+C**.
-
-### Tests
-
-```bash
-DB_PATH=/tmp/backtrace_test.db pytest
-```
-
-`DB_PATH` must point at a throwaway database; the suite refuses to run against `live/trading.db`.
-
-### Execution decision logs
-
-The live executor records a decision log on every run, including no-trade outcomes.
-
-- Table: `execution_logs` in the live SQLite DB
-- API: `GET /execution-logs?strategy=Momentum&ticker=AAPL&limit=200`
-- UI: Trades tab -> **Decision Logs**
-
-Common `reason` values:
-
-- `entry_buy_signal` / `exit_sell_signal`: a trade was executed
-- `already_in_position` / `already_flat`: signal did not require a new order
-- `signal_unchanged`: same side was already executed previously
-- `qty_zero`: computed order quantity was 0
-- `insufficient_data`: executor skipped due to missing bars
-- `hold_state` / `already_in_target_position`: pair strategy stayed in current state
-
-### Deployment
-
-Run the scheduler in the background with a process manager (e.g. systemd, screen, tmux) or a PaaS (e.g. Railway). Ensure the server timezone or cron is set for Eastern Time so the 4:30 PM ET run is correct. For the API and frontend, deploy FastAPI and the React build to your chosen host; keep `live/.env` and the SQLite DB path consistent.
-
-**Railway (API + scheduler in one service):** Use a single service with a volume mounted at `/data` and `DB_PATH=/data/trading.db`. Start command (run from project root so uvicorn can import the app):
-
-```bash
-python -m live.scheduler & exec uvicorn live.api:app --host 0.0.0.0 --port $PORT
-```
-
-**Vercel (frontend):** In Project Settings → Environment Variables, set `REACT_APP_API_URL` to your deployed API URL (e.g. `https://your-api.up.railway.app`). Otherwise the app defaults to `http://localhost:8000`, so visitors get a browser "Access other apps" prompt and the portfolio shows $0 until they allow (and only works if your machine is running the API).
-
-## Metrics Calculated
-
-- **Total return:** (Final value − Initial capital) / Initial capital
-- **Sharpe ratio:** Annualized risk-adjusted return
-- **Max drawdown:** Largest peak-to-trough decline
-- **Number of trades:** Total buy/sell executions
-
-## Author
-
-Garv Narang — quantitative finance and market microstructure exploration.
+[Method and full results](docs/divergence.md) · [Incidents](docs/incidents.md) ·
+[Orders missing from the database](docs/untracked-orders.md) · [Deployment and rollback](docs/deployment.md) ·
+[Scope and what is left](docs/roadmap.md)
 
 ## License
 
-Code: MIT — see [LICENSE](LICENSE).
+Code: [MIT](LICENSE). **Market data is not covered by it**, and none is in this repository. Yahoo's terms (data
+comes through [yfinance](https://github.com/ranaroussi/yfinance)) allow personal use only, and Alpaca's restrict
+redistribution. If you fork this, keep downloaded data out of git and do not serve raw prices publicly.
 
-**Market data is not covered by that license.** BackTrace downloads prices at runtime and the repository contains none:
-
-- **Yahoo Finance** (via [yfinance](https://github.com/ranaroussi/yfinance), itself Apache-2.0) is an unofficial interface to Yahoo's public pages. Yahoo's terms permit personal use only; do not redistribute the data or use it commercially.
-- **Alpaca** market data is subject to Alpaca's market-data terms, which also restrict redistribution.
-
-If you fork this project, keep downloaded data out of version control (`results/` and `*.db` are gitignored for this reason) and do not serve raw price data from a public deployment.
+Garv Narang

@@ -4,13 +4,10 @@ live executor.
 
 They used to compute this separately, against different capital bases:
 
-    backtest single  min(10_000, cash * 0.95)                  / prior close
-    live single      min(10_000, buying_power * 0.95)          / prior close
-    backtest pair    equity * 0.95 * 0.45         ~ 0.43x equity
-    live pair        buying_power * 0.45          ~ 0.90x equity at 2x margin
+    backtest   min(10_000, cash * 0.95)            / prior close
+    live       min(10_000, buying_power * 0.95)    / prior close
 
-The single-name paths agreed only because the $10,000 cap bound on both sides.
-The pair paths differed by roughly 2x outright.
+They agreed only while the $10,000 cap bound on both sides.
 
 That is not a tidiness problem. This project exists to measure how far live
 returns diverge from the backtest and attribute the gap to execution timing,
@@ -18,9 +15,11 @@ transaction cost, and data vendor. If the two sides also size differently, the
 gap being measured is partly a sizing bug, and every line of the attribution
 table is wrong for a boring reason.
 
-It was not hypothetical either. Production went cash-negative - -$6,830.22 on
-2026-07-10 - because the executor sized against buying_power, which on a margin
-paper account is roughly twice equity. The backtest never models that.
+It was not hypothetical either. Production cash went to -$6,830.22 on 2026-07-10
+and -$10,218.35 by 2026-08-05. The trigger was four holdings bought twice on
+2026-07-07 (live/position_guard.py), but it was sizing against buying_power, which
+on a margin paper account is well above equity, that let the account keep buying
+with money it did not have. The backtest never models that.
 
     buying_power is a margin allowance, not money you have.
 
@@ -90,21 +89,6 @@ class SizingPolicy:
             return 0
         return max(0, int(dollars // price))
 
-    def pair_notional(self, available_capital, pair_fraction) -> float:
-        """
-        Per-leg dollars for a two-legged spread.
-
-        Applies capital_fraction first, then pair_fraction, matching what the
-        backtest already did (equity * 0.95 * 0.45). The live path applied only
-        pair_fraction, and to buying_power rather than equity, which is where
-        the 2x came from.
-
-        max_notional_per_symbol is deliberately not applied: it is a
-        single-name limit, and a spread leg is half a position, not a position.
-        """
-        base = _non_negative(available_capital) * self.capital_fraction
-        return max(0.0, base * _non_negative(pair_fraction))
-
 
 class SessionBudget:
     """
@@ -124,6 +108,10 @@ class SessionBudget:
         granted = min(wanted, self.remaining)
         self.remaining -= granted
         return granted
+
+    def release(self, amount) -> None:
+        """Give back what reserve() deducted, for an order that was not placed."""
+        self.remaining += _non_negative(amount)
 
 
 def _non_negative(value) -> float:

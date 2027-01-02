@@ -1,0 +1,25 @@
+# Asks production whether it is working, and fails if it is not, which emails the owner.
+# GitHub stops scheduled workflows in a repository with no activity for 60 days.
+name: Production health
+
+on:
+  schedule:
+    - cron: "20 22 * * 1-5"  # 17:20 in New York in winter, 18:20 in summer: after the 16:30 run
+    - cron: "0 14 * * 1-5"   # the morning, while there is time to fix it before the next run
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read /health
+        run: |
+          # No --fail: a failing service answers 503 and says why.
+          # To a file: on standard output, a retried error page would be joined to the answer.
+          curl -sS -o report.json --max-time 60 --retry 3 --retry-connrefused \
+            https://backtrace-production.up.railway.app/health
+          jq -r '.checks[] | "\(.status)  \(.name): \(.detail)"' report.json
+          test "$(jq -r .status report.json)" = ok

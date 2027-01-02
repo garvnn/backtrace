@@ -11,7 +11,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-
 from live.alpaca_retry import (
     MAX_DELAY_SECONDS,
     backoff_delay,
@@ -208,3 +207,34 @@ def test_next_trading_day_skips_the_weekend():
 
 def test_next_trading_day_none_when_calendar_empty():
     assert next_trading_day(_calendar_client([]), after=date(2026, 7, 3)) is None
+
+
+# -------------------------------------------------------------------- timeouts
+
+def test_a_call_that_is_never_answered_is_given_up(monkeypatch):
+    """Without a timeout it waits for ever, and no later run starts."""
+    import socket
+    import time
+
+    from alpaca.trading.client import TradingClient
+
+    from live import alpaca_retry
+    monkeypatch.setattr(alpaca_retry, "TIMEOUT_SECONDS", (1, 0.2))
+    with socket.create_server(("127.0.0.1", 0)) as silent:  # accepts, and says nothing
+        client = alpaca_retry.with_timeout(TradingClient(
+            "k", "s", paper=True, url_override=f"http://127.0.0.1:{silent.getsockname()[1]}"))
+        began = time.monotonic()
+        with pytest.raises(OSError) as caught:
+            client.get_account()
+        assert time.monotonic() - began < 5
+    assert alpaca_retry.is_retryable(caught.value)
+
+
+def test_the_executor_s_clients_have_a_timeout(monkeypatch, tmp_path):
+    from live import alpaca_retry, executor
+    monkeypatch.setenv("ALPACA_API_KEY", "k")
+    monkeypatch.setenv("ALPACA_SECRET_KEY", "s")
+    monkeypatch.setattr(executor, "DB_PATH", str(tmp_path / "x.db"))
+    made = executor.StrategyExecutor(None)
+    for client in (made.trading_client, made.data_client):
+        assert isinstance(client._session.get_adapter("https://x"), alpaca_retry._TimeoutAdapter)

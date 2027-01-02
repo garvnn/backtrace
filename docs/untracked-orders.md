@@ -40,6 +40,10 @@ authentication until commit `62044e5` (2026-08-26). No script in the history del
 trades. `reset_portfolio.py` deletes everything, which would not leave ids 1–13 behind. The
 records cannot show who pressed it: the endpoint was public and kept no audit trail.
 
+**Consequences found later.** META's missing sell row blocked its entries for months, and AAPL's and
+UNH's missing buy rows disabled the check that would have stopped two of July 7's four duplicate
+buys. See [incidents.md](incidents.md).
+
 ## 2. A duplicate NVDA buy on the first evening (Mar 17)
 
 | Created (UTC) | Order | Railway |
@@ -63,6 +67,8 @@ redeployed that day (commit `82dc0ee` "db fixes", 13:46 ET), and the scheduler o
 `from executor import ...`, which only works when run from inside `live/`. So two explanations
 fit: the trade write failed in the deployed process, or a second scheduler process ran (a laptop
 or an overlapping deploy) and logged to a different database. The records cannot tell them apart.
+An earlier Railway project had also deployed this repository, up to 2026-03-11. GitHub records all four of
+its deployments as failed, so it is a possible second process, with nothing to show that it was one.
 
 ## 3. Four test orders placed by pytest (Aug 4 – Aug 10)
 

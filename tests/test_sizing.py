@@ -11,7 +11,6 @@ while the backtest, sizing off cash, modelled nothing of the sort.
 
 import pytest
 
-
 from engine.backtest_engine import BacktestEngine
 from trading.sizing import SessionBudget, SizingPolicy, default_policy
 from trading_constants import CAPITAL_FRACTION, MAX_DOLLAR_PER_STOCK
@@ -46,24 +45,6 @@ def test_engine_policy_matches_configured_constants():
     engine = BacktestEngine()
     assert engine.sizing.max_notional_per_symbol == float(MAX_DOLLAR_PER_STOCK)
     assert engine.sizing.capital_fraction == float(CAPITAL_FRACTION)
-
-
-def test_buying_power_sized_order_is_visibly_larger():
-    """
-    Documents the bug in numbers, so the parity above has a reference point.
-
-    A margin paper account shows buying_power at roughly 2x equity. Sizing a
-    spread leg off that rather than off equity is where the ~2x came from.
-    """
-    equity = 100_000.0
-    buying_power = 2 * equity
-
-    correct = POLICY.pair_notional(equity, 0.45)
-    wrong = buying_power * 0.45  # what live/executor.py used to do
-
-    assert correct == pytest.approx(100_000 * 0.95 * 0.45)
-    assert wrong == pytest.approx(90_000.0)
-    assert wrong > correct * 2.0
 
 
 # --- notional -----------------------------------------------------------------
@@ -162,20 +143,3 @@ def test_batch_cannot_outspend_the_budget():
         budget.reserve(cost)
         spent += cost
     assert spent <= 15_000.0, f"batch spent {spent} against a 15,000 budget"
-
-
-# --- pair sizing --------------------------------------------------------------
-
-def test_pair_notional_applies_both_fractions():
-    assert POLICY.pair_notional(100_000.0, 0.45) == pytest.approx(100_000 * 0.95 * 0.45)
-
-
-def test_pair_notional_ignores_the_single_name_cap():
-    """A spread leg is half a position; the per-symbol ceiling does not apply."""
-    assert POLICY.pair_notional(100_000.0, 0.45) > POLICY.max_notional_per_symbol
-
-
-def test_pair_notional_handles_bad_inputs():
-    assert POLICY.pair_notional(-1.0, 0.45) == 0.0
-    assert POLICY.pair_notional(100_000.0, -0.45) == 0.0
-    assert POLICY.pair_notional(None, 0.45) == 0.0

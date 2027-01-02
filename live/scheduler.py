@@ -1,26 +1,31 @@
 """
-Daily strategy executor - runs at market close (4:30 PM ET) on weekdays.
+Runs the strategy once after every session, and keeps a record of whether it did.
 
-Runs Momentum on each of the top 10 SPY tickers. Stat Arb is not run live; it remains
-available for backtesting only. See run_daily_strategy for why there is no longer a
-per-ticker strategy choice.
-Logs to scheduler.log and console. Errors for one ticker do not stop the rest.
+    python -m live.scheduler          # run until stopped: weekdays at 16:30 New York
+    python -m live.scheduler --once   # one run now, then exit
 
-Usage:
-  From project root:  python -m live.scheduler
-  From live/:         python scheduler.py
-Keeps running until interrupted (Ctrl+C). For background: nohup python -m live.scheduler & or use screen/tmux.
+Momentum only, on the ten tickers below. Orders are DAY market orders placed after the
+close, so they fill at the next open. Every run, including one that failed or never
+happened, leaves a row in scheduler_runs; live/health.py judges the service from those.
 """
 
-import os
+import argparse
 import logging
-import traceback
-from datetime import datetime, timedelta
-
-LIVE_DIR = os.path.dirname(os.path.abspath(__file__))
+from datetime import datetime, timedelta, timezone
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
+
+from analytics.reconciliation import parse_ts
+from live import heartbeat
+from live import log as logs
+from live.alpaca_retry import with_retry, with_timeout
+from live.database import Database
+from live.health import NEW_YORK, covers_session, due_at
+from live.settings import DB_PATH, catch_up_enabled
+
+log = logging.getLogger("live.scheduler")
 
 # Ticker universe (top 10 SPY holdings by weight)
 TOP_10_SPY = [
@@ -36,207 +41,223 @@ TOP_10_SPY = [
     "XOM",
 ]
 
-# Logging: file + console
-LOG_FILE = os.path.join(LIVE_DIR, "scheduler.log")
-_logger = None
+#: A late run still decides on today's close and fills at the next open, so it may start
+#: late. APScheduler's default is one second, after which it silently skips the run.
+MISFIRE_GRACE_SECONDS = 3600
+#: After this, a run that has not started is not going to.
+TOO_LATE = timedelta(seconds=MISFIRE_GRACE_SECONDS + 300)
 
 
-def _get_logger():
-    global _logger
-    if _logger is not None:
-        return _logger
-    logger = logging.getLogger("backtrace_scheduler")
-    logger.setLevel(logging.INFO)
-    formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
-    fh = logging.FileHandler(LOG_FILE)
-    fh.setFormatter(formatter)
-    logger.addHandler(fh)
-    ch = logging.StreamHandler()
-    ch.setFormatter(formatter)
-    logger.addHandler(ch)
-    _logger = logger
-    return logger
+def today_in_new_york():
+    return datetime.now(NEW_YORK).date()
 
 
-def _calendar_probe(strategy_cls, executor_cls):
+def cash_to_spend(client, db):
     """
-    A trading client to ask about the calendar, before any ticker work starts.
+    Account cash, less what buys still waiting to fill will use.
 
-    Constructing an executor is how this module gets an authenticated client;
-    the ticker it is given is irrelevant to a calendar lookup.
+    Cash only falls when an order fills, so a second run the same evening would otherwise
+    spend it twice. A market order has no price; the one it was decided on is used, or
+    the most a position may cost if that was not recorded.
     """
-    return executor_cls(strategy_cls(), ticker=TOP_10_SPY[0]).trading_client
+    from alpaca.trading.enums import OrderSide, QueryOrderStatus
+    from alpaca.trading.requests import GetOrdersRequest
+
+    from trading_constants import MAX_DOLLAR_PER_STOCK
+
+    cash = float(with_retry(client.get_account, description="get_account").cash)
+    queued = with_retry(lambda: client.get_orders(GetOrdersRequest(
+        status=QueryOrderStatus.OPEN, side=OrderSide.BUY, limit=500)), description="get_orders(open buys)")
+    decided = {t["order_id"]: t["price"] for t in db.get_all_trades()}
+    for order in queued:
+        price = decided.get(str(order.id))
+        cash -= float(order.qty) * price if price else MAX_DOLLAR_PER_STOCK
+    return max(0.0, cash)
 
 
-def run_daily_strategy():
+def run_daily_strategy(trigger="scheduled"):
     """
-    Run Momentum on every ticker in the universe. Stat Arb is not run live.
+    One run, recorded from start to finish. Returns its status.
 
-    Previously this asked strategy_selector.select_strategy_for_ticker to pick
-    Momentum vs MA Crossover per ticker. That selector could not work: it fit on
-    a 60-bar window split 70/30, giving 42 training rows, while Momentum needs a
-    120-bar lookback and MA Crossover a 200-bar one. Both therefore produced
-    all-zero signals, both profit probabilities came out exactly 0.00, the
-    tie-break compared 0.0 to 0.0, and Momentum won by default - every ticker,
-    every day. Production confirms it: 1,144 snapshots across 115 trading days
-    are all tagged Momentum, and every log line reads
-    "train prob M=0.00 MA=0.00; val prob M=0.00 MA=0.00".
-
-    Removed rather than repaired. A meta-selector is a real idea, but it needs
-    enough history to fit on and an out-of-sample test that can fail; adding one
-    back is a deliberate piece of work, not a bug fix. Running one strategy
-    honestly beats advertising a choice that never happened.
+    A step that fails is written down and the run goes on, except that a ticker whose own
+    step failed is not traded. A crash leaves the row as 'running'; the next start of the
+    scheduler marks it failed.
     """
-    from strategies.momentum import MomentumStrategy
+    db = Database(DB_PATH)
+    day = today_in_new_york()
+    run_id = db.start_run(day, trigger)
+    log.info("Run started", extra={"run": run_id, "session": str(day), "trigger": trigger})
+    problems = []
+    try:
+        status = _run(db, day, problems)
+    except Exception as exc:
+        log.exception("Run failed")
+        status = "failed"
+        problems.append(f"{type(exc).__name__}: {exc}")
+    db.finish_run(run_id, status, problems)
+    (log.info if status in ("completed", "market_closed") else log.error)(
+        "Run finished: %s", status, extra={"run": run_id, "problems": problems})
+    return status
+
+
+def _run(db, day, problems):
+    from live.account_check import check_account
+    from live.broker_sync import sync
     from live.executor import StrategyExecutor
     from live.market_calendar import UNKNOWN, describe_session
+    from live.order_intents import recover_intents
+    from strategies.momentum import MomentumStrategy
     from trading.sizing import SessionBudget
     from trading_constants import CAPITAL_FRACTION
 
-    log = _get_logger()
-    log.info("Daily BackTrace job started")
+    def problem(what, exc):
+        log.error("%s: %s", what, exc, exc_info=exc)
+        problems.append(f"{what}: {exc}")
 
-    # Is today actually a session? The cron is Mon-Fri, which includes
-    # Thanksgiving, July 4th and Christmas. On those days the run used to
-    # proceed normally - stale bars, a signal off them, orders queued to the
-    # next real session - and was saved from placing duplicates only by the
-    # idempotency check, which is a different mechanism doing this one's job.
-    #
-    # An unreadable calendar does not stop the run. Refusing to trade because a
-    # metadata endpoint is down would be its own failure; it is logged as
-    # unknown and recorded on the run.
-    session = None
+    def executor(ticker, **kw):
+        strategy = MomentumStrategy()
+        return StrategyExecutor(strategy, ticker=ticker, params={"lookback_period": strategy.lookback_period}, **kw)
+
+    account = executor(TOP_10_SPY[0])
+    client = account.trading_client
+
+    # The timer fires on weekdays, which includes holidays. An unreadable calendar does
+    # not stop the run: not trading because a metadata call failed would be its own fault.
+    session = describe_session(client, day)
+    if session["status"] == "closed":
+        return "market_closed"
+    if session["status"] == UNKNOWN:
+        problem("Market calendar unreadable, ran anyway", session.get("error"))
+
+    # Settle what the last run left open, then bring the record in step with the broker.
+    # Recovery goes first, so that a lost order gets its original decision back.
     try:
-        session = describe_session(_calendar_probe(MomentumStrategy, StrategyExecutor))
-        if session["status"] == "closed":
-            log.info("Market closed today (%s) - no trading, no snapshot", session["date"])
-            log.info("Daily BackTrace job finished")
-            return
-        if session["status"] == UNKNOWN:
-            log.warning("Could not read market calendar (%s); proceeding", session.get("error"))
-        else:
-            log.info(
-                "Session %s open %s close %s%s",
-                session["date"], session.get("session_open"), session.get("session_close"),
-                " (half day)" if session.get("is_half_day") else "",
-            )
-    except Exception as cal_err:
-        log.warning("Market calendar check failed (%s); proceeding", cal_err)
+        recover_intents(db, client, log=log.warning)
+        sync(db.db_path, client, log=log.info)
+    except Exception as exc:
+        problem("Broker sync failed", exc)
 
-    # Shared across every ticker in this run: caps total new-BUY dollars at
-    # actual account cash, not the (possibly margin-leveraged) buying_power
-    # each ticker would otherwise see independently. Seeded lazily from the
-    # first ticker that gets far enough to have a live trading_client.
-    session_budget = None
-
-    # Kept so the run can take exactly one account-level snapshot at the end.
-    last_executor = None
-
-    # Settle the PREVIOUS run's orders before placing new ones. A DAY market
-    # order submitted at 16:30 fills at the next open, ~17 hours later, so there
-    # is nothing to poll at submit time - each run reconciles the last one.
-    try:
-        reconciler = StrategyExecutor(MomentumStrategy(), ticker=TOP_10_SPY[0])
-        changes = reconciler.reconcile_open_orders()
-        if changes:
-            filled = [c for c in changes if (c["status"] or "").lower() == "filled"]
-            log.info("Reconciled %d open order(s); %d now filled", len(changes), len(filled))
-            for c in filled:
-                if c["slippage"] is not None:
-                    log.info(
-                        "  %s %s: ref %.4f -> fill %.4f (slippage %+.4f)",
-                        c["ticker"], c["side"], float(c["reference_price"]),
-                        c["filled_avg_price"], c["slippage"],
-                    )
-        else:
-            log.info("No open orders to reconcile")
-    except Exception as recon_err:
-        log.error("Order reconciliation failed (continuing to trade): %s", recon_err)
-
+    # One ceiling for all ten tickers, so that together they cannot spend more than the cash.
+    budget = None
     for ticker in TOP_10_SPY:
         try:
-            if session_budget is None:
-                probe = StrategyExecutor(MomentumStrategy(), ticker=ticker)
-                try:
-                    cash = float(probe.trading_client.get_account().cash)
-                    session_budget = SessionBudget(cash * CAPITAL_FRACTION)
-                    log.info("Session capital budget for this run: $%.2f (from account cash $%.2f)", session_budget.remaining, cash)
-                except Exception as budget_err:
-                    log.warning("Could not determine account cash for session budget cap; proceeding without a batch-level cap: %s", budget_err)
+            if budget is None:
+                budget = SessionBudget(cash_to_spend(client, db) * CAPITAL_FRACTION)
+                log.info("Budget for this run: $%.2f", budget.remaining)
+            executor(ticker, session_budget=budget).run()
+        except Exception as exc:
+            problem(f"{ticker} not traded", exc)
 
-            strategy = MomentumStrategy()
-            params = {"lookback_period": strategy.lookback_period}
-            executor = StrategyExecutor(strategy, ticker=ticker, params=params, session_budget=session_budget)
-            executor.run()
-            last_executor = executor
-            log.info("Completed %s on %s", strategy.name, ticker)
-        except Exception as e:
-            log.error(
-                "Failed %s: %s\n%s",
-                ticker,
-                e,
-                traceback.format_exc(),
-            )
-
-    # One snapshot for the whole run, after every ticker has been processed.
-    # A snapshot is account-level state, so taking it inside executor.run() wrote
-    # one row per ticker - ten near-identical rows per trading day, which made
-    # the equity curve's "daily" returns actually intra-run returns.
-    if last_executor is not None:
-        try:
-            last_executor.log_portfolio_snapshot()
-            log.info("Recorded end-of-run portfolio snapshot")
-        except Exception as snap_err:
-            log.error("Failed to record end-of-run snapshot: %s", snap_err)
-    else:
-        log.warning("No ticker completed; no snapshot recorded")
-
-    log.info("Daily BackTrace job finished")
-
-
-def run_test_job():
-    """One-off test: run Momentum on AAPL to verify executor and logging."""
-    from strategies.momentum import MomentumStrategy
-    from live.executor import StrategyExecutor
-
-    log = _get_logger()
-    log.info("Test job started (Momentum on AAPL)")
+    # One snapshot for the account, after every ticker.
     try:
-        strategy = MomentumStrategy()
-        executor = StrategyExecutor(strategy, ticker="AAPL")
-        executor.run()
-        executor.log_portfolio_snapshot()
-        log.info("Test job completed successfully")
-    except Exception as e:
-        log.error("Test job failed: %s\n%s", e, traceback.format_exc())
+        verdict = account.log_portfolio_snapshot()
+        if verdict is None:
+            problems.append("Snapshot refused: the account reading contradicted itself or the record")
+    except Exception as exc:
+        problem("Snapshot failed", exc)
+
+    # Again, because the orders just placed are not in the copy of the broker's records yet.
+    try:
+        sync(db.db_path, client, log=log.info)
+        report, found = check_account(db)
+        if report:
+            db.set_status("reconciliation", report)
+        problems += [f"Account check: {p}" for p in found]
+    except Exception as exc:
+        problem("Account check failed", exc)
+    return "completed_with_problems" if problems else "completed"
+
+
+def _explain_no_run(db, client, day):
+    """Write the row for a weekday that has none."""
+    from live.market_calendar import get_session
+
+    if not get_session(client, day):
+        db.record_session(day, "market_closed")
+    elif db.ran_between(due_at(day), due_at(day + timedelta(days=1))):
+        # A rollback: the version before this one traded, and kept no list of runs.
+        db.record_session(day, "completed", "Run by an older version, which did not record problems.")
+    else:
+        log.error("No run for %s", day)
+        db.record_session(day, "missed", "No decision or snapshot was recorded.")
+
+
+def note_missed_runs(db, client, now=None, grace=timedelta(0)):
+    """
+    Write a row for every weekday that should have had a run and has none, saying why.
+
+    grace is how long after 16:30 a run may still start. Nothing is written until then.
+
+    Returns today's date if CATCH_UP_MISSED_RUN is set and today's run is missing, or was
+    cut short, and can still be made up. That is tried once.
+    """
+    now = now or datetime.now(timezone.utc)
+    today = now.astimezone(NEW_YORK).date()
+    first_seen = parse_ts(db.get_status("scheduler")["payload"]["first_seen"])
+    runs = db.get_runs(100)
+    covered = {r["session_date"] for r in runs if covers_session(r)}
+    day = max(first_seen.astimezone(NEW_YORK).date(), today - timedelta(days=30))
+    while day <= today:
+        if first_seen < due_at(day) < now - grace and day.weekday() < 5 and day.isoformat() not in covered:
+            _explain_no_run(db, client, day)
+        day += timedelta(days=1)
+
+    mine = [r for r in db.get_runs(100) if r["session_date"] == today.isoformat() and covers_session(r)]
+    unfinished = bool(mine) and mine[0]["status"] in ("missed", "failed")
+    tried = any(r["trigger"] == "catch_up" for r in mine)
+    return today if catch_up_enabled() and unfinished and not tried else None
+
+
+def start_up(db, client):
+    """Before the timer starts: own up to what went wrong while this was not running."""
+    interrupted = db.fail_interrupted_runs()
+    if interrupted:
+        log.error("%d run(s) were cut short when the scheduler last stopped", interrupted)
+    heartbeat.beat(client, db)
+    try:
+        late = note_missed_runs(db, client)
+    except Exception as exc:  # the calendar is unreadable; health.py still sees the gap
+        log.error("Could not check for missed runs: %s", exc)
+        return
+    if late:
+        log.warning("Making up today's missed run")
+        run_daily_strategy("catch_up")
+
+
+def report(client, db):
+    """Every few minutes: that this is alive, what the account holds, and any run that never started."""
+    heartbeat.beat(client, db)
+    try:
+        note_missed_runs(db, client, grace=TOO_LATE)
+    except Exception as exc:
+        log.warning("Could not check for missed runs: %s", exc)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--once", action="store_true", help="run now and exit; places paper orders")
+    args = p.parse_args()
+    logs.configure()
+    from alpaca.trading.client import TradingClient
+
+    from live.settings import alpaca_keys
+    db, client = Database(DB_PATH), with_timeout(TradingClient(*alpaca_keys(), paper=True))
+    if args.once:
+        if client.get_clock().is_open:
+            raise SystemExit("The market is open. A run now would decide on half a day's prices and fill "
+                             "the same day, which the backtest cannot reproduce. Wait for the close.")
+        raise SystemExit(0 if run_daily_strategy("manual") in ("completed", "market_closed") else 1)
+    start_up(db, client)
+    scheduler = BlockingScheduler(timezone=NEW_YORK)
+    scheduler.add_job(
+        run_daily_strategy, CronTrigger(day_of_week="mon-fri", hour=16, minute=30,
+                                        timezone=NEW_YORK),
+        id="daily_run", misfire_grace_time=MISFIRE_GRACE_SECONDS, coalesce=True, max_instances=1)
+    scheduler.add_job(report, IntervalTrigger(minutes=heartbeat.EVERY_MINUTES), args=(client, db),
+                      id="heartbeat", misfire_grace_time=None, coalesce=True, max_instances=1)
+    log.info("Scheduler started: weekdays at 16:30 New York")
+    scheduler.start()
 
 
 if __name__ == "__main__":
-    _get_logger()
-    scheduler = BlockingScheduler()
-
-    # 4:30 PM Eastern, Monday–Friday (after US market close)
-    scheduler.add_job(
-        run_daily_strategy,
-        CronTrigger(
-            day_of_week="mon-fri",
-            hour=16,
-            minute=30,
-            timezone="America/New_York",
-        ),
-        id="daily_backtrace",
-    )
-
-    # Optional: uncomment to test scheduler without waiting for 4:30 PM (runs once in 1 min)
-    # scheduler.add_job(
-    #     run_test_job,
-    #     "date",
-    #     run_date=datetime.now() + timedelta(minutes=1),
-    #     id="test_job",
-    # )
-
-    print(
-        "BackTrace Live scheduler started. Runs daily at 4:30 PM ET (Mon–Fri). Ctrl+C to stop."
-    )
-    print(f"Logs: {LOG_FILE}")
-    scheduler.start()
+    main()
