@@ -139,7 +139,10 @@ def run_daily_strategy():
     # See live/broker_sync.py. It only fills empty fields and adds rows.
     try:
         from live.broker_sync import sync
+        from live.order_intents import recover_intents
         probe = StrategyExecutor(MomentumStrategy(), ticker=TOP_10_SPY[0])
+        # First, so an order the last run lost gets its original decision back.
+        recover_intents(probe.db, probe.trading_client, log=log.warning)
         sync(probe.db.db_path, probe.trading_client, log=log.info)
     except Exception as sync_err:
         log.error("Broker sync failed (continuing to trade): %s", sync_err)

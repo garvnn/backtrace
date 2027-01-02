@@ -3,8 +3,20 @@ Database for storing trades and portfolio history.
 """
 
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 import json
+
+
+def utc_stamp():
+    """
+    Now, as the naive UTC ISO string every timestamp column holds.
+
+    datetime.now() gave the same thing on Railway, whose clock is UTC, but local time
+    on a laptop, and readers (parse_ts, the broker sync) treat these as UTC.
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+
 
 class Database:
     def __init__(self, db_path='trading.db'):
@@ -191,9 +203,91 @@ class Database:
             )
         ''')
 
+        # Written before an order is submitted and settled afterwards, so a crash in
+        # between leaves a row to ask the broker about. See live/order_intents.py.
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS order_intents (
+                client_order_id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                strategy TEXT NOT NULL,
+                ticker TEXT NOT NULL,
+                side TEXT NOT NULL,
+                qty REAL NOT NULL,
+                price REAL,
+                params TEXT,
+                fill_model TEXT,
+                state TEXT NOT NULL,
+                order_id TEXT,
+                error TEXT,
+                updated_at TEXT NOT NULL
+            )
+        ''')
+
         conn.commit()
         conn.close()
         print("Database initialized")
+
+    # ------------------------------------------------------------ order intents
+
+    def record_intent(self, client_order_id, strategy, ticker, side, qty, price=None,
+                      params=None, fill_model=None):
+        """
+        Save the intent to place an order, before placing it.
+
+        A second attempt under the same id on the same day reopens the row unless the
+        broker already has the order, so a retry after a rejection is still recorded.
+        Returns the state the id was in before, or None if it is new.
+        """
+        now = utc_stamp()
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            previous = conn.execute("SELECT state FROM order_intents WHERE client_order_id=?",
+                                    (client_order_id,)).fetchone()
+            conn.execute(
+                "INSERT INTO order_intents (client_order_id, created_at, strategy, ticker, side, "
+                "qty, price, params, fill_model, state, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,'pending',?) "
+                "ON CONFLICT(client_order_id) DO UPDATE SET state='pending', qty=excluded.qty, "
+                "price=excluded.price, error=NULL, updated_at=excluded.updated_at "
+                "WHERE order_intents.state != 'submitted'",
+                (client_order_id, now, strategy, ticker, side, qty, price,
+                 json.dumps(params) if params is not None else None, fill_model, now))
+        return previous[0] if previous else None
+
+    def close_intent(self, client_order_id, state, error=None):
+        """Mark an intent as not having become an order."""
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("UPDATE order_intents SET state=?, error=?, updated_at=? "
+                         "WHERE client_order_id=? AND state='pending'",
+                         (state, error, utc_stamp(), client_order_id))
+
+    def confirm_intent(self, client_order_id, order_id, status, record_source=None):
+        """
+        The broker has the order: write its trades row and settle the intent, in one
+        transaction. Safe to repeat; an order_id already in trades is not added twice.
+        """
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            if not conn.execute("SELECT 1 FROM trades WHERE order_id=?", (order_id,)).fetchone():
+                conn.execute(
+                    "INSERT INTO trades (timestamp, strategy, ticker, side, qty, price, order_id, "
+                    "status, params, client_order_id, fill_model, record_source) "
+                    "SELECT created_at, strategy, ticker, side, qty, price, ?, ?, params, "
+                    "client_order_id, fill_model, ? FROM order_intents WHERE client_order_id=?",
+                    (order_id, status, record_source, client_order_id))
+            conn.execute("UPDATE order_intents SET state='submitted', order_id=?, updated_at=? "
+                         "WHERE client_order_id=?", (order_id, utc_stamp(), client_order_id))
+
+    def pending_intents(self):
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            return [dict(r) for r in conn.execute(
+                "SELECT * FROM order_intents WHERE state='pending' ORDER BY created_at")]
+
+    def get_latest_snapshot(self):
+        """The newest snapshot as {timestamp, positions}, or None."""
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            row = conn.execute("SELECT timestamp, positions FROM portfolio_snapshots "
+                               "ORDER BY timestamp DESC LIMIT 1").fetchone()
+        return {"timestamp": row[0], "positions": json.loads(row[1] or "{}")} if row else None
     
     def log_trade(self, strategy, ticker, side, qty, price=None, order_id=None, status='submitted',
                   params=None, client_order_id=None, fill_model=None):
@@ -212,7 +306,7 @@ class Database:
                 (timestamp, strategy, ticker, side, qty, price, order_id, status, params,
                  client_order_id, fill_model)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (datetime.now().isoformat(), strategy, ticker, side, qty, price, order_id, status,
+        ''', (utc_stamp(), strategy, ticker, side, qty, price, order_id, status,
               params_json, client_order_id, fill_model))
 
         conn.commit()
@@ -236,7 +330,7 @@ class Database:
             INSERT INTO portfolio_snapshots
                 (timestamp, strategy, portfolio_value, cash, positions, data_quality)
             VALUES (?, ?, ?, ?, ?, ?)
-        ''', (datetime.now().isoformat(), strategy, portfolio_value, cash,
+        ''', (utc_stamp(), strategy, portfolio_value, cash,
               json.dumps(positions), data_quality))
 
         conn.commit()
@@ -363,7 +457,7 @@ class Database:
             INSERT INTO pair_trades 
             (timestamp, strategy, pair_name, ticker_a, ticker_b, side_a, side_b, qty_a, qty_b, spread, z_score, order_id_a, order_id_b)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (datetime.now().isoformat(), strategy, pair_name, ticker_a, ticker_b, side_a, side_b,
+        ''', (utc_stamp(), strategy, pair_name, ticker_a, ticker_b, side_a, side_b,
               qty_a, qty_b, spread, z_score, order_id_a, order_id_b))
         conn.commit()
         conn.close()
@@ -501,7 +595,7 @@ class Database:
         cursor.execute('''
             INSERT INTO execution_logs (timestamp, strategy, ticker, signal, action, reason, details_json)
             VALUES (?, ?, ?, ?, ?, ?, ?)
-        ''', (datetime.now().isoformat(), strategy, ticker, signal, action, reason, details_json))
+        ''', (utc_stamp(), strategy, ticker, signal, action, reason, details_json))
         conn.commit()
         conn.close()
 

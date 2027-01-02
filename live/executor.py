@@ -11,9 +11,10 @@ from alpaca.data.historical import StockHistoricalDataClient
 from alpaca.data.requests import StockBarsRequest
 from alpaca.data.timeframe import TimeFrame
 from alpaca.data.enums import Adjustment, DataFeed
-from alpaca.trading.requests import MarketOrderRequest
-from alpaca.trading.enums import OrderSide, TimeInForce
+from alpaca.trading.requests import GetOrdersRequest, MarketOrderRequest
+from alpaca.trading.enums import OrderSide, QueryOrderStatus, TimeInForce
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
@@ -27,6 +28,10 @@ from live.snapshot_health import (
     reconcile_snapshot,
 )
 from live.alpaca_retry import with_retry
+from live.holds import entry_hold
+from live.order_intents import submit as submit_order_with_intent
+from live.position_guard import PositionReadError, check_positions
+from trading.decision import BUY, SELL, decide
 from trading.sizing import SessionBudget, SizingPolicy, default_policy
 from trading_constants import ALPACA_DATA_FEED, PAIR_CAPITAL_FRACTION
 
@@ -196,13 +201,38 @@ class StrategyExecutor:
         skip the ticker instead, which is the safe outcome.
         """
         sym = symbol if symbol is not None else self.ticker
+        held = self._read_positions()
+        try:
+            self._check_positions(held, [sym])
+        except PositionReadError:
+            # Usually a read taken before the broker has marked the account at the
+            # close. Ask once more before giving up on the ticker.
+            time.sleep(SNAPSHOT_RETRY_DELAY_SECONDS)
+            held = self._read_positions()
+            self._check_positions(held, [sym])
+        return held.get(sym, 0)
+
+    def _read_positions(self):
+        """{symbol: signed qty} as the broker reports it now."""
         positions = with_retry(
             self.trading_client.get_all_positions, description="get_all_positions"
         )
-        for pos in positions:
-            if pos.symbol == sym:
-                return float(pos.qty)
-        return 0
+        return {pos.symbol: float(pos.qty) for pos in positions}
+
+    def _check_positions(self, held, symbols=None):
+        """Raise PositionReadError if a recorded holding vanished without a sell."""
+        check_positions(
+            self.trading_client, self.db.get_latest_snapshot(), held, symbols,
+            call=lambda f: with_retry(f, description="get_orders"),
+        )
+
+    def _open_order_sides(self):
+        """{'buy', 'sell'}: the sides on which this ticker has an unfilled order."""
+        request = GetOrdersRequest(status=QueryOrderStatus.OPEN, symbols=[self.ticker])
+        orders = with_retry(
+            lambda: self.trading_client.get_orders(request), description="get_orders(open)"
+        )
+        return {getattr(o.side, "value", str(o.side)).lower() for o in orders}
 
     def _serialize_signal(self, signal):
         """Normalize signal value to stable string."""
@@ -224,173 +254,97 @@ class StrategyExecutor:
     
     def execute_signal(self, signal, data):
         """
-        Place an order when the signal changes. Idempotent on signal state.
+        Act on a signal, given what the broker says is held and on order.
 
-        Sizing goes through self.sizing, the same SizingPolicy the backtest
-        uses, against account cash rather than buying_power - see
-        trading/sizing.py.
+        trading/decision.py decides whether to trade and trading/sizing.py how much;
+        the portfolio backtest uses both. The trades table is written here but never
+        read to decide anything.
         """
-        current_position = self.get_current_position()
-        account = with_retry(self.trading_client.get_account, description="get_account")
-        # Cash, not buying_power. buying_power on a margin paper account is
-        # roughly 2x equity, and sizing against it is what drove production
-        # cash to -$6,830.22 on 2026-07-10 while the backtest, sizing off cash,
-        # modelled nothing of the sort. See trading/sizing.py.
-        available_capital = float(account.cash)
-        last_signal = self.db.get_last_executed_signal(self.strategy.name, self.ticker)
-        
-        print(f"\nCurrent position: {current_position} shares")
-        print(f"Signal: {signal}")
         current_price = float(data['Close'].iloc[-1]) if not data.empty else None
-        
-        # Signal = 1 (buy), 0 (sell/flat). Only place order when signal changed from last executed.
-        if signal == 1 and current_position == 0 and last_signal != 1:
-            # Same policy object the backtest sizes with, so an identical
-            # (capital, price) pair yields an identical share count on both
-            # sides. That parity is asserted in live/test_sizing.py.
-            session_budget_remaining = self.session_budget.remaining if self.session_budget is not None else None
-            dollar_amount = self.sizing.notional(available_capital, session_budget_remaining)
-            qty = self.sizing.shares(available_capital, current_price, session_budget_remaining)
-
-            if qty > 0:
-                fill_model = self._fill_model()
-                order_data = MarketOrderRequest(
-                    symbol=self.ticker,
-                    qty=qty,
-                    side=OrderSide.BUY,
-                    time_in_force=TimeInForce.DAY,
-                    client_order_id=self._client_order_id('BUY'),
-                )
-                order = with_retry(
-                    lambda: self.trading_client.submit_order(order_data),
-                    description=f"submit_order(BUY {self.ticker})",
-                )
-                print(f"BUY order placed: {qty} shares")
-                if self.session_budget is not None:
-                    self.session_budget.reserve(qty * current_price)
-
-                # Log to database
-                self.db.log_trade(
-                    strategy=self.strategy.name,
-                    ticker=self.ticker,
-                    side='BUY',
-                    qty=qty,
-                    price=current_price,
-                    order_id=str(order.id),
-                    status=_order_status(order),
-                    params=self.params,
-                    client_order_id=getattr(order, 'client_order_id', None),
-                    fill_model=fill_model,
-                )
-                self._log_execution_event(
-                    ticker=self.ticker,
-                    signal=signal,
-                    action='BUY',
-                    reason='entry_buy_signal',
-                    details={
-                        "current_position": current_position,
-                        "last_executed_signal": last_signal,
-                        "available_capital": available_capital,
-                        "price": current_price,
-                        "qty": qty,
-                        "max_dollar_per_stock": self.sizing.max_notional_per_symbol,
-                        "session_budget_remaining_before": session_budget_remaining,
-                        "params": self.params,
-                    },
-                )
-
-                return order
+        # Orders before positions. If an order fills between the two reads it is then
+        # seen twice, which is harmless; the other way round it is seen in neither,
+        # and the ticker looks flat with nothing working.
+        open_sides = self._open_order_sides()
+        try:
+            current_position = self.get_current_position()
+        except PositionReadError as exc:
+            print(f"NOT TRADING {self.ticker}: {exc}")
             self._log_execution_event(
-                ticker=self.ticker,
-                signal=signal,
-                action='NO_TRADE',
-                reason='qty_zero',
-                details={
-                    "current_position": current_position,
-                    "last_executed_signal": last_signal,
-                    "available_capital": available_capital,
-                    "price": current_price,
-                    "computed_qty": qty,
-                    "max_dollar_per_stock": self.sizing.max_notional_per_symbol,
-                    "session_budget_remaining": session_budget_remaining,
-                    "params": self.params,
-                },
+                ticker=self.ticker, signal=signal, action='NO_TRADE',
+                reason='position_read_inconsistent',
+                details={"error": str(exc), "price": current_price, "params": self.params},
             )
-        
-        elif signal == 0 and current_position > 0 and last_signal != 0:
-            # Sell all
-            fill_model = self._fill_model()
-            order_data = MarketOrderRequest(
-                symbol=self.ticker,
-                qty=current_position,
-                side=OrderSide.SELL,
-                time_in_force=TimeInForce.DAY,
-                client_order_id=self._client_order_id('SELL'),
-            )
-            order = with_retry(
-                lambda: self.trading_client.submit_order(order_data),
-                description=f"submit_order(SELL {self.ticker})",
-            )
-            print(f"SELL order placed: {current_position} shares")
+            raise
+        account = with_retry(self.trading_client.get_account, description="get_account")
+        # Cash, not buying_power: see trading/sizing.py.
+        available_capital = float(account.cash)
 
-            # Log to database. price is the decision-time close, not the fill:
-            # a DAY market order placed after the close fills at the next open.
-            # Without it, exits had no price at all and no round trip in the
-            # trade log was computable.
-            self.db.log_trade(
-                strategy=self.strategy.name,
-                ticker=self.ticker,
-                side='SELL',
-                qty=current_position,
-                price=current_price,
-                order_id=str(order.id),
-                status=_order_status(order),
-                params=self.params,
-                client_order_id=getattr(order, 'client_order_id', None),
-                fill_model=fill_model,
-            )
-            self._log_execution_event(
-                ticker=self.ticker,
-                signal=signal,
-                action='SELL',
-                reason='exit_sell_signal',
-                details={
-                    "current_position": current_position,
-                    "last_executed_signal": last_signal,
-                    "price": current_price,
-                    "qty": current_position,
-                    "params": self.params,
-                },
-            )
-            
-            return order
-        
-        else:
-            print("No action needed")
-            if signal == 1 and current_position != 0:
-                reason = 'already_in_position'
-            elif signal == 1 and last_signal == 1:
-                reason = 'signal_unchanged'
-            elif signal == 0 and current_position == 0:
-                reason = 'already_flat'
-            elif signal == 0 and last_signal == 0:
-                reason = 'signal_unchanged'
-            else:
-                reason = 'conditions_not_met'
-            self._log_execution_event(
-                ticker=self.ticker,
-                signal=signal,
-                action='NO_TRADE',
-                reason=reason,
-                details={
-                    "current_position": current_position,
-                    "last_executed_signal": last_signal,
-                    "available_capital": available_capital,
-                    "price": current_price,
-                    "params": self.params,
-                },
-            )
-            return None
+        action, reason = decide(
+            signal, current_position,
+            open_buy="buy" in open_sides, open_sell="sell" in open_sides,
+            entry_hold=entry_hold(self.ticker),
+        )
+        details = {
+            "current_position": current_position,
+            "open_orders": sorted(open_sides),
+            # No longer an input to the decision. Logged so that a disagreement
+            # between the trades table and the account stays visible.
+            "last_executed_signal": self.db.get_last_executed_signal(self.strategy.name, self.ticker),
+            "available_capital": available_capital,
+            "price": current_price,
+            "params": self.params,
+        }
+        print(f"\nCurrent position: {current_position} shares")
+        print(f"Signal: {signal} -> {action} ({reason})")
+
+        qty = None
+        if action == BUY:
+            # The same policy the backtest sizes with, so an identical (capital,
+            # price) pair yields an identical share count on both sides. That parity
+            # is asserted in tests/test_sizing.py.
+            budget_left = self.session_budget.remaining if self.session_budget is not None else None
+            qty = self.sizing.shares(available_capital, current_price, budget_left)
+            details["max_dollar_per_stock"] = self.sizing.max_notional_per_symbol
+            details["session_budget_remaining_before"] = budget_left
+            if qty <= 0:
+                action, reason = "NO_TRADE", "qty_zero"
+        elif action == SELL:
+            qty = current_position
+
+        order = None
+        if action in (BUY, SELL):
+            order = self._place(action, qty, current_price)
+            details["qty"] = qty
+            if action == BUY and self.session_budget is not None:
+                self.session_budget.reserve(qty * current_price)
+        self._log_execution_event(
+            ticker=self.ticker, signal=signal, action=action, reason=reason, details=details,
+        )
+        return order
+
+    def _place(self, action, qty, reference_price):
+        """
+        Submit one market order, recorded before and after. Returns the broker's order.
+
+        reference_price is the decision-time close, not a fill: a DAY market order
+        placed after the close fills at the next open. Fills arrive later through
+        live/broker_sync.py.
+        """
+        client_order_id = self._client_order_id(action)
+        request = MarketOrderRequest(
+            symbol=self.ticker,
+            qty=qty,
+            side=OrderSide.BUY if action == BUY else OrderSide.SELL,
+            time_in_force=TimeInForce.DAY,
+            client_order_id=client_order_id,
+        )
+        order = submit_order_with_intent(self.db, self.trading_client, request, {
+            "client_order_id": client_order_id, "strategy": self.strategy.name,
+            "ticker": self.ticker, "side": action, "qty": qty, "price": reference_price,
+            "params": self.params, "fill_model": self._fill_model(),
+        })
+        print(f"{action} order placed: {qty} shares")
+        return order
 
     def execute_signal_pair(self, signal_a, signal_b, data_a, data_b):
         """Execute both legs of a pair trade. signal_a, signal_b in {1, -1, 0}."""
@@ -613,13 +567,14 @@ class StrategyExecutor:
         Deterministic per (strategy, ticker, date, side) so the broker rejects a
         duplicate submission.
 
-        The existing get_last_executed_signal check is self-enforced and fails
-        open: if the DB write succeeded but the process died, or two runs overlap,
-        nothing stops a second identical order. Alpaca rejecting a repeated
-        client_order_id is enforced on the broker's side, which is the only place
-        it can be enforced reliably.
+        Two overlapping runs can both read "flat, nothing on order". Alpaca rejecting
+        a repeated client_order_id is enforced on the broker's side, which is the
+        only place it can be enforced reliably.
+
+        The date is New York's. The host's (UTC on Railway) turns over at 19:00 or
+        20:00 ET, so a rerun that evening would have got a fresh id.
         """
-        stamp = datetime.now().strftime("%Y%m%d")
+        stamp = datetime.now(ZoneInfo("America/New_York")).strftime("%Y%m%d")
         slug = self.strategy.name.replace(" ", "-")
         return f"{slug}-{self.ticker}-{stamp}-{side}"
 
@@ -677,6 +632,14 @@ class StrategyExecutor:
             value, cash, positions, market_value, held = self._read_account_state()
             ok, reason, detail = reconcile_snapshot(value, cash, market_value, held)
 
+        if ok:
+            # "Empty again three seconds later" is not proof of a flat account: on
+            # 2026-07-07 the list stayed empty for the whole run.
+            try:
+                self._check_positions(positions)
+            except PositionReadError as exc:
+                ok, reason, detail = False, "positions_vanished", {**detail, "error": str(exc)}
+
         if not ok:
             # Refusing to write is the right failure here. A missing day leaves
             # a gap in a curve that is already sparse and handled; a wrong day
@@ -692,8 +655,7 @@ class StrategyExecutor:
             return None
 
         if reason == EMPTY_POSITIONS_VALUE_IS_CASH:
-            # Still flat after the re-read, so the account really is flat and
-            # value == cash is the correct description of it. Logged because
+            # Flat, and the sells on record account for it. Logged because
             # the same shape is what the defect produces, and a reader
             # comparing against the previous row deserves to know which it was.
             self._log_execution_event(
