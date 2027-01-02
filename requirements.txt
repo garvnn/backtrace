@@ -52,6 +52,8 @@ python-dateutil==4.0.0
     # via pandas
 python-dotenv==1.2.5
     # via -r requirements.in
+pytz==2026.6
+    # via -r requirements.in
 requests==2.34.2
     # via
     #   -r requirements.in

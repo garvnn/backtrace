@@ -22,7 +22,14 @@ jobs:
           cache-dependency-path: requirements*.txt
       # Production installs requirements.txt alone, so the service must start with only that.
       - run: pip install -r requirements.txt
-      - run: python -c "import live.scheduler, live.api, live.executor, live.broker_sync"
+      # Every module, because some are imported only once a run is under way.
+      - run: |
+          for package in live strategies trading analytics; do
+            for file in $package/*.py; do
+              module=${file%.py}
+              python -c "import ${module//\//.}" || exit 1
+            done
+          done
         env:
           DB_PATH: /tmp/import-check.db
       - run: pip install -r requirements-dev.txt

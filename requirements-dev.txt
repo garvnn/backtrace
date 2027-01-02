@@ -171,7 +171,9 @@ python-dateutil==4.0.0
 python-dotenv==1.2.5
     # via -r requirements.txt
 pytz==2026.6
-    # via yfinance
+    # via
+    #   -r requirements.txt
+    #   yfinance
 requests==2.34.2
     # via
     #   -r requirements.txt
