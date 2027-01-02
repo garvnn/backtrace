@@ -30,11 +30,16 @@ import os
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# Every file that can change a backtest's output. Sizing lives in the engine and
-# in trading_constants; signal generation in strategies; the price series itself
-# in the loader (adjustment settings, caching, vendor).
+# Every file that can change a backtest's output: the engines, sizing and the trade
+# decision, signal generation, and the loader that supplies prices (adjustment
+# settings, caching, vendor). Sizing moved to trading/sizing.py in 3b9d309 and was
+# missing here until the portfolio engine was added, so a sizing change in between
+# would not have shown.
 FINGERPRINTED_FILES = (
     "engine/backtest_engine.py",
+    "engine/portfolio_backtest.py",
+    "trading/sizing.py",
+    "trading/decision.py",
     "strategies/base.py",
     "strategies/momentum.py",
     "strategies/naming.py",
@@ -52,7 +57,7 @@ def backtest_fingerprint(refresh: bool = False) -> str:
     Short stable hash of the backtest-determining source files.
 
     Cached per process: these files do not change while the server runs, and a
-    backtest run is not the place to be reading seven files off disk.
+    backtest run is not the place to be reading ten files off disk.
     """
     global _cached
     if _cached is not None and not refresh:

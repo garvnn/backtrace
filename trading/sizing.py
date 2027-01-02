@@ -18,9 +18,11 @@ transaction cost, and data vendor. If the two sides also size differently, the
 gap being measured is partly a sizing bug, and every line of the attribution
 table is wrong for a boring reason.
 
-It was not hypothetical either. Production went cash-negative - -$6,830.22 on
-2026-07-10 - because the executor sized against buying_power, which on a margin
-paper account is roughly twice equity. The backtest never models that.
+It was not hypothetical either. Production cash went to -$6,830.22 on 2026-07-10
+and -$10,218.35 by 2026-08-05. The trigger was four holdings bought twice on
+2026-07-07 (live/position_guard.py), but it was sizing against buying_power, which
+on a margin paper account is well above equity, that let the account keep buying
+with money it did not have. The backtest never models that.
 
     buying_power is a margin allowance, not money you have.
 

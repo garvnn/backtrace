@@ -1,0 +1,386 @@
+{
+ "inputs": {
+  "account_export": "2027-01-02T03:39:40.909642+00:00",
+  "market_export": "2027-01-02T03:42:28.888041+00:00",
+  "code_fingerprint": "dd466174caf1"
+ },
+ "signal_check": {
+  "matching": 1960,
+  "compared": 1960,
+  "mismatches": []
+ },
+ "excluded_snapshot_dates": [
+  "2026-07-07"
+ ],
+ "labels": {
+  "july_7_rebuy": "Empty position read on 7 July: four holdings bought twice",
+  "meta_blocked": "Deleted trade row: META entries blocked",
+  "double_submit": "NVDA order submitted twice on 17 March",
+  "margin_sizing": "Buys sized off margin, not cash, before 10 August",
+  "test_orders": "Orders placed by the test suite",
+  "fill_prices": "Fill prices versus the official open",
+  "costs": "Backtest charges 10 bp per trade; paper trading charges only fees",
+  "dividends": "Dividends the paper account did not pay",
+  "price_feed": "Decisions made on Alpaca prices (unadjusted until May), not Yahoo",
+  "not_simulated": "Actual holdings not reproduced by the simulation",
+  "marking": "Live valued at 16:30, backtest at the official close"
+ },
+ "windows": [
+  {
+   "window": "Full record",
+   "start": "2026-03-17",
+   "end": "2026-12-31",
+   "sessions": 201,
+   "sessions_compared": 199,
+   "starting_capital": 103652.54,
+   "live": {
+    "return_pct": -0.4864424933532674,
+    "max_drawdown_pct": -9.859603866386568,
+    "volatility_pct": 10.249487132456126
+   },
+   "backtest": {
+    "return_pct": 1.6452921241103757,
+    "max_drawdown_pct": -9.518405407189201,
+    "volatility_pct": 9.440044108304086
+   },
+   "gap": {
+    "dollars": -2209.8940567474347,
+    "bp": -213.2021132089416,
+    "ci95_bp": [
+     -862.2965190318414,
+     431.22802461060616
+    ],
+    "ci95_bp_by_block": {
+     "5": [
+      -863.09734309281,
+      453.082836765235
+     ],
+     "10": [
+      -862.2965190318414,
+      431.22802461060616
+     ],
+     "20": [
+      -874.0159498730056,
+      452.0110277201409
+     ]
+    }
+   },
+   "tracking_error_pct": 4.424073244558994,
+   "daily_return_correlation": 0.902242226868969,
+   "parts": [
+    {
+     "name": "july_7_rebuy",
+     "dollars": -1074.9308152450449,
+     "bp": -103.70520734417553,
+     "ci95_bp": [
+      -591.4131256275708,
+      328.9676807271342
+     ],
+     "order_range_bp": [
+      -263.4709189564753,
+      -8.239414533293791
+     ]
+    },
+    {
+     "name": "meta_blocked",
+     "dollars": 88.11632575234876,
+     "bp": 8.501125563575071,
+     "ci95_bp": [
+      -384.9343121986451,
+      376.2534157335896
+     ],
+     "order_range_bp": [
+      -39.13679468287011,
+      179.3293415528268
+     ]
+    },
+    {
+     "name": "double_submit",
+     "dollars": -270.9712986082697,
+     "bp": -26.14227288673,
+     "ci95_bp": [
+      -94.64518245022245,
+      20.06577750524491
+     ],
+     "order_range_bp": [
+      -144.42841400907088,
+      191.2620371950096
+     ]
+    },
+    {
+     "name": "margin_sizing",
+     "dollars": -392.0703263084471,
+     "bp": -37.82544318821778,
+     "ci95_bp": [
+      -145.6231800282893,
+      70.08439884963838
+     ],
+     "order_range_bp": [
+      -224.3019615592877,
+      0.0
+     ]
+    },
+    {
+     "name": "test_orders",
+     "dollars": 54.20976339672927,
+     "bp": 5.229950312527728,
+     "ci95_bp": [
+      -16.83985076925096,
+      29.33213539292236
+     ],
+     "order_range_bp": [
+      -151.94519070126208,
+      103.56950775488754
+     ]
+    },
+    {
+     "name": "fill_prices",
+     "dollars": -917.9804256672534,
+     "bp": -88.56323498365342,
+     "ci95_bp": [
+      -200.3827182722669,
+      12.580834287045054
+     ],
+     "order_range_bp": [
+      -282.00024345110523,
+      29.743467128067312
+     ]
+    },
+    {
+     "name": "costs",
+     "dollars": 851.7505302130005,
+     "bp": 82.17362837543591,
+     "ci95_bp": [
+      53.60962021887156,
+      113.64411575045303
+     ],
+     "order_range_bp": [
+      1.8953277442197975,
+      289.9399802431698
+     ]
+    },
+    {
+     "name": "dividends",
+     "dollars": -481.2745826559649,
+     "bp": -46.43152812810616,
+     "ci95_bp": [
+      -76.28995797950098,
+      -19.55672672688627
+     ],
+     "order_range_bp": [
+      -261.11272045479467,
+      63.773453803873586
+     ]
+    },
+    {
+     "name": "price_feed",
+     "dollars": 14.875051044427922,
+     "bp": 1.435087943279337,
+     "ci95_bp": [
+      -91.71729830957625,
+      96.11323349057213
+     ],
+     "order_range_bp": [
+      -44.543895912050914,
+      62.58915203642479
+     ]
+    },
+    {
+     "name": "not_simulated",
+     "dollars": -0.06984300003387034,
+     "bp": -0.0067381850974293864,
+     "ci95_bp": [
+      -1.8831924934041906,
+      1.8687599647728972
+     ],
+     "order_range_bp": null
+    },
+    {
+     "name": "marking",
+     "dollars": -81.54843566892669,
+     "bp": -7.867480687779256,
+     "ci95_bp": [
+      -120.99236837754059,
+      108.0321165782586
+     ],
+     "order_range_bp": null
+    }
+   ],
+   "backtest_orders": 90,
+   "backtest_commissions": 887.4141231842043,
+   "backtest_dividends": 452.49499999999995,
+   "order_match": {
+    "live": 81,
+    "matched": 81,
+    "from_rules": 74,
+    "differences": []
+   },
+   "fills": {
+    "fills": 84,
+    "mean_bp": 10.138408933682959,
+    "median_bp": 10.239262186397259,
+    "mean_ci95_bp": [
+     -1.6289054165652648,
+     22.816868110161792
+    ],
+    "worst_bp": 276.15214330826365,
+    "best_bp": -85.3315277476674,
+    "median_minutes_after_open": 2.45
+   },
+   "key": "full",
+   "spy_return_pct": 9.041171582160867
+  },
+  {
+   "window": "Since order IDs became deterministic",
+   "start": "2026-09-17",
+   "end": "2026-12-31",
+   "sessions": 74,
+   "sessions_compared": 74,
+   "starting_capital": 106510.25,
+   "live": {
+    "return_pct": -3.156428606636452,
+    "max_drawdown_pct": -9.378581246902929,
+    "volatility_pct": 11.855052018475899
+   },
+   "backtest": {
+    "return_pct": -2.178161409937218,
+    "max_drawdown_pct": -9.309310621523048,
+    "volatility_pct": 12.628472896909635
+   },
+   "gap": {
+    "dollars": -1041.4447200317518,
+    "bp": -97.7788259845181,
+    "ci95_bp": [
+     -391.25780650599245,
+     139.94496022096558
+    ],
+    "ci95_bp_by_block": {
+     "5": [
+      -384.00233133893386,
+      146.39468814296416
+     ],
+     "10": [
+      -391.25780650599245,
+      139.94496022096558
+     ],
+     "20": [
+      -367.3356718212334,
+      118.63231319726927
+     ]
+    }
+   },
+   "tracking_error_pct": 3.205033093498219,
+   "daily_return_correlation": 0.9676909373698578,
+   "parts": [
+    {
+     "name": "meta_blocked",
+     "dollars": -585.8979311024407,
+     "bp": -55.008595989817,
+     "ci95_bp": [
+      -360.00230571667134,
+      187.76521312188797
+     ],
+     "order_range_bp": [
+      -75.13445095623351,
+      -31.418078984931054
+     ]
+    },
+    {
+     "name": "fill_prices",
+     "dollars": -705.8734959130761,
+     "bp": -66.27282312388489,
+     "ci95_bp": [
+      -149.47190947720483,
+      2.309857754694219
+     ],
+     "order_range_bp": [
+      -71.09670092518519,
+      -60.10193061924075
+     ]
+    },
+    {
+     "name": "costs",
+     "dollars": 287.91899684003704,
+     "bp": 27.03204591483327,
+     "ci95_bp": [
+      14.399139963640357,
+      40.4948548697476
+     ],
+     "order_range_bp": [
+      23.965328863155182,
+      29.83124405706538
+     ]
+    },
+    {
+     "name": "dividends",
+     "dollars": -41.483999999996016,
+     "bp": -3.894836412457582,
+     "ci95_bp": [
+      -10.423832448050192,
+      -0.02464551533840857
+     ],
+     "order_range_bp": [
+      -7.850887590631878,
+      -2.727437030707219
+     ]
+    },
+    {
+     "name": "price_feed",
+     "dollars": 80.07081687518634,
+     "bp": 7.5176630301014535,
+     "ci95_bp": [
+      -109.72260971641042,
+      125.27873186392976
+     ],
+     "order_range_bp": [
+      -16.14383769809132,
+      28.695318109536785
+     ]
+    },
+    {
+     "name": "not_simulated",
+     "dollars": -7.000024197623134e-06,
+     "bp": -6.572160141979889e-07,
+     "ci95_bp": [
+      -1.827055051043941,
+      1.8261141063861546
+     ],
+     "order_range_bp": null
+    },
+    {
+     "name": "marking",
+     "dollars": -76.17909973143833,
+     "bp": -7.152278746077332,
+     "ci95_bp": [
+      -88.4956693515107,
+      79.70450357613726
+     ],
+     "order_range_bp": null
+    }
+   ],
+   "backtest_orders": 36,
+   "backtest_commissions": 316.1833317260742,
+   "backtest_dividends": 54.205,
+   "order_match": {
+    "live": 29,
+    "matched": 29,
+    "from_rules": 29,
+    "differences": []
+   },
+   "fills": {
+    "fills": 29,
+    "mean_bp": 26.222017312666132,
+    "median_bp": 25.739818402079617,
+    "mean_ci95_bp": [
+     2.5823312501470865,
+     52.05398609656749
+    ],
+    "worst_bp": 276.15214330826365,
+    "best_bp": -84.01005745965806,
+    "median_minutes_after_open": 2.05
+   },
+   "key": "guarded",
+   "spy_return_pct": -4.593396466839772
+  }
+ ]
+}

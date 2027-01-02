@@ -5,10 +5,10 @@ MAX_DOLLAR_PER_STOCK = 10_000
 
 # Share of available capital that may be deployed, holding the rest back.
 #
-# Named BUYING_POWER_FRACTION until it caused the bug it was named after: the
-# executor read it as licence to size against account.buying_power, which on a
-# margin paper account is roughly 2x equity, while the backtest applied the
-# same fraction to cash. Production went to -$6,830.22 cash on 2026-07-10.
+# Named BUYING_POWER_FRACTION until the executor read it as licence to size against
+# account.buying_power, which on a margin paper account is well above equity, while
+# the backtest applied the same fraction to cash. That let production cash fall to
+# -$10,218.35 in August 2026 (see trading/sizing.py).
 # Capital is cash or equity. buying_power is a margin allowance, not money.
 CAPITAL_FRACTION = 0.95
 
