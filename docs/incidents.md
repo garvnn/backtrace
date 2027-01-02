@@ -1,0 +1,80 @@
+# What went wrong, why, and what prevents it now
+
+Status describes the code on this branch. **None of the fixes marked "on a branch" are running in
+production until they are merged and deployed.**
+
+## 1. Four holdings bought twice (2026-07-07)
+
+**What happened.** At 16:30 ET Alpaca returned an empty position list and a portfolio value equal to
+cash, for the whole run. The account held six positions. The executor read that as flat and bought
+AAPL, GOOGL, UNH and XOM again, for $39,644.
+
+**How it surfaced.** At first only as a snapshot showing a 61% drawdown. That was diagnosed in August
+as a data-quality problem and excluded from metrics. That the executor had *traded* on the same read
+was found in January 2027, when a simulation of the account could not explain four orders.
+
+**Why the existing check did not stop it.** The executor also skipped a buy if the last recorded trade
+was a buy. That protected NVDA and BRK.B. It did not protect AAPL and UNH, because their buy rows had
+been deleted by May 1 (incident 2), or GOOGL and XOM, which were bought
+before the record starts.
+
+**Consequence.** About −104 bp, and cash of −$10,218 by August 5. The code comments blamed margin
+sizing for the negative cash. In simulation, cash never goes negative without the rebuys, even with
+margin sizing; with the rebuys it dips below zero even when buys are limited to cash.
+
+**Fix (on a branch).** `live/position_guard.py` refuses a read in which a recorded holding vanished
+with no sell filled since. The account endpoint agreed with the empty list, so only continuity with
+the last snapshot can catch it. Tests: `tests/test_order_safety.py`.
+
+## 2. META not traded for months (from 2026-05-01)
+
+**What happened.** Five trade rows were deleted between the runs of April 30 and May 1 ([details](untracked-orders.md)). With
+META's sell row gone, its last recorded signal stayed "buy", so the executor skipped 83 buy signals
+as unchanged while the account held none.
+
+**Root cause.** A bookkeeping table was an input to trading, and an unauthenticated endpoint could
+delete from it.
+
+**Fix (on a branch).** The decision uses what the broker says is held and on order
+(`trading/decision.py`). The trades table is written and never read to decide. Because that alone
+would buy META on the next run, META is on an explicit hold in `live/holds.py`.
+
+**Still open.** The hold itself, and the authenticated delete endpoint.
+
+## 3. One order submitted twice (2026-03-17)
+
+A second run the same evening saw no NVDA position, because the first order was still waiting for the
+open, and bought again. Where the first order came from is not established. Deterministic order IDs
+(September) make the broker reject a repeat. The executor now also checks for open orders (on a
+branch).
+
+## 4. Orders that could be lost (found by review, not known to have happened)
+
+If Alpaca accepted an order and the reply timed out, the retry was rejected as a duplicate and the
+order was treated as failed and never recorded. A crash between submitting and saving did the same.
+
+**Fix (on a branch).** `live/order_intents.py` saves the intent first, looks the order up by its ID
+when the outcome is unclear, and settles anything left over at the next run. It never resubmits.
+
+## 5. Real orders placed by the test suite (August 2026)
+
+A file matching pytest's name pattern bought one share when imported. It is gone. Tests now run with
+blank broker keys, so they cannot reach the account.
+
+## 6. Buys sized off margin (until 2026-08-10)
+
+Fixed in August: buys are limited by cash, through one sizing module shared with the backtest.
+
+## 7. Signals computed on three price series (2026-03 to 2026-08)
+
+Undocumented until the signals were recomputed. See [divergence.md](divergence.md). Any change of
+price source now shows up as a mismatch in `signal_check`.
+
+## 8. Checks that could not fail
+
+- Two schema tests returned their result instead of asserting it, and two others swallowed every
+  exception. Returning from a test is now an error.
+- The snapshot check judged each row against its neighbour, so it caught only the first of July 7's
+  ten bad rows.
+- The backtest fingerprint did not cover sizing after that code moved to its own file.
+- An empty download from Yahoo was cached permanently for its date range.

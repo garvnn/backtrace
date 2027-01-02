@@ -27,75 +27,56 @@ its name (or its older key, `MeanReversion`) still resolve through `strategies/n
 
 ## Results
 
-### The live track record
+Paper trading only, unattended on Railway since March 2026. Full write-up, method and limits:
+[docs/divergence.md](docs/divergence.md).
 
-Paper trading has run unattended on Railway since March 2026. As of **2026-08-25**:
-
-| | |
+| 2026-03-17 to 2026-12-31 | |
 |---|---|
-| Trading days | 118 (2026-03-17 → 2026-08-28, no gaps) |
-| Account snapshots | 1,174 (1 excluded, see below) |
-| Orders submitted | 45 |
-| Universe | 10 largest SPY holdings |
-| Strategy | Momentum (120-day lookback), long/flat |
-| Live return | **+2.75%** (103,652.54 → 106,501.42) |
-| Max drawdown | **−7.04%** (2026-05-14 → 2026-06-25) |
+| Live paper account | **−0.49%** |
+| Backtest, same start and same rules | **+1.65%** |
+| Gap | **−213 bp**, 95% interval −862 to +431 |
+| SPY, for context | +9.04% |
 
-The return is measured from the **first snapshot**, not from the configured $100,000 starting
-capital. Those differ — the account had already drifted before the first snapshot was written —
-so measuring against the configured number credits the strategy with $3,652 of history that
-predates the record. `/performance` and `/live-benchmark` now agree because both measure the
-same window.
+The gap is real but not statistically distinguishable from zero, and the strategy lost to SPY in both
+forms. What the project shows is where the gap came from:
 
-The drawdown figure is the one worth explaining. Measured over the raw snapshots it reads
-−61.24%, and that number is an artifact of a single defective row on 2026-07-07: at 16:30 ET
-Alpaca returned `portfolio_value == cash` with no positions, between two days holding six
-positions worth ~$105k. Snapshots are now checked against the marked value of what is held
-before being written (`live/snapshot_health.py`), and historical rows of that shape are excluded
-from metrics rather than deleted: 1 row of 1,174. With it excluded the real figure is −7.04%,
-which is what a long/flat momentum strategy on ten large-cap names actually did over six weeks.
-Reproduce either with:
+| Cause | bp |
+|---|---:|
+| Software defects (five, each traced and explained) | −154 |
+| Fill prices versus the official open | −89 |
+| Backtest's 10 bp cost assumption, which paper trading does not charge | +82 |
+| Dividends the paper account did not pay | −46 |
+| Price vendor (Alpaca versus Yahoo) | +1 |
+| Unexplained | −8 |
+
+The split is trusted because the simulation first had to reproduce the account: all 1,960 logged
+signals and all 81 order decisions, 74 of them purely from the strategy's rules.
+
+The largest single cause was one evening when the broker returned an empty position list and the
+executor bought four stocks it already held. That and the other failures are in
+[docs/incidents.md](docs/incidents.md).
+
+### The record behind it
+
+The database turned out not to be a complete record of the account. Replaying Alpaca's own executions,
+dividends and fees reproduces the recorded holdings on 203 of 204 days and the final cash balance to
+the cent. The one exception is the empty reading above. Ten filled orders were missing from the
+database; each is accounted for in [docs/untracked-orders.md](docs/untracked-orders.md).
 
 ```bash
-python -m scripts.diagnose_drawdown --url <your-api-url>
+python -m scripts.reconcile_history export      # read-only copy of both records, hashed
+python -m scripts.reconcile_history reconcile   # offline
+python -m scripts.divergence_study fetch        # market prices, hashed
+python -m scripts.divergence_study run          # offline, deterministic
 ```
-
-which prints both, names the excluded row, and does not delete it.
-
-### The divergence figure
-
-**Not yet reported.** The attribution machinery exists (`analytics/divergence.py`, with
-bootstrap confidence intervals from `analytics/bootstrap.py`), and the live equity
-curve above is trustworthy — it is Alpaca's own account value, so it reflects whatever actually
-filled. What is missing is *per-trade* attribution: all 45 orders were recorded at submission
-and never polled again, so the trades table holds decision-time reference prices, not fills.
-Reconciliation now runs at the start of each daily job, so trades from here forward carry a
-terminal status and a real `filled_avg_price`; the 45 historical ones cannot be recovered.
-
-The intended output, once enough reconciled trades accumulate:
-
-```
-Over N trading days, M reconciled trades, 10-name universe:
-Momentum (120d) returned +A.A% live vs +B.B% backtested — a gap of −C.C% ± D.D%
-
-Attribution:
-  −x.x%   execution timing (T+1 open fills vs. same-bar close)
-  −x.x%   transaction cost
-  −x.x%   data vendor (Alpaca IEX vs. Yahoo consolidated closes)
-  −x.x%   unexplained
-```
-
-No backtest number is quoted here yet, deliberately. The database holds 27 saved runs of
-Momentum on AAPL over the same window reporting three different answers (+29.65% and +3.84%,
-all at 49 trades) because the sizing code changed between them and nothing recorded which
-version produced which row. Saved runs now carry a fingerprint of the code that produced them
-and results from different code are no longer comparable; the number will be quoted once a run
-under the current engine exists.
 
 ## Known gaps
 
 Tracked honestly rather than described as working.
 
+- `GET /divergence-analysis` and the dashboard still compare a single-ticker backtest with the whole
+  account, which is not a valid comparison. The result above does not use them.
+- META entries are on a manual hold.
 - Stat Arb's pair universe defaults to hand-picked sector groupings until `pairs_finder.py` is
   run. `GET /available-pairs/{ticker}` reports which universe is active, so this is visible
   rather than implied, but the tested set is not checked in.
@@ -121,9 +102,9 @@ Fixed gaps, and how each was diagnosed, are in the git history.
 backtrace/
 ├── data/              # Data loading and caching
 ├── strategies/        # Trading strategy implementations
-├── engine/            # Backtesting execution engine
-├── analytics/         # Performance metrics (Sharpe, drawdown, Monte Carlo)
-├── trading/           # Position sizing shared by backtest and live
+├── engine/            # Backtest engines: single ticker, and the whole account
+├── analytics/         # Reconciliation, divergence attribution, performance metrics
+├── trading/           # Trade decision and sizing, shared by backtest and live
 ├── live/              # Paper trading service: API, scheduler, executor, SQLite DB
 ├── scripts/           # One-off CLI tools (diagnostics, reconciliation, reset)
 ├── tests/             # pytest suite
@@ -183,10 +164,11 @@ cd frontend && npm install && cd ..
 ### Tests
 
 ```bash
-DB_PATH=/tmp/backtrace_test.db pytest
+pytest
 ```
 
-`DB_PATH` must point at a throwaway database; the suite refuses to run against `live/trading.db`.
+Each run uses a temporary database and blank broker keys. The checks in `tests/test_invariants.py` need
+recorded data: point `DB_PATH` at a copy of a real database. They refuse `live/trading.db` itself.
 
 ### Execution decision logs
 
@@ -200,7 +182,10 @@ Common `reason` values:
 
 - `entry_buy_signal` / `exit_sell_signal`: a trade was executed
 - `already_in_position` / `already_flat`: signal did not require a new order
-- `signal_unchanged`: same side was already executed previously
+- `order_pending`: an order for this is already waiting to fill
+- `entry_held`: new entries in this ticker are on hold (`live/holds.py`)
+- `position_read_inconsistent`: the broker's position list lost a holding; not traded
+- `signal_unchanged`: historical rows only; the last recorded trade was on the same side
 - `qty_zero`: computed order quantity was 0
 - `insufficient_data`: executor skipped due to missing bars
 - `hold_state` / `already_in_target_position`: pair strategy stayed in current state

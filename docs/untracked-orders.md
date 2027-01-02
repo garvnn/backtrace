@@ -40,6 +40,10 @@ authentication until commit `62044e5` (2026-08-26). No script in the history del
 trades. `reset_portfolio.py` deletes everything, which would not leave ids 1–13 behind. The
 records cannot show who pressed it: the endpoint was public and kept no audit trail.
 
+**Consequences found later.** META's missing sell row blocked its entries for months, and AAPL's and
+UNH's missing buy rows disabled the check that would have stopped two of July 7's four duplicate
+buys. See [incidents.md](incidents.md).
+
 ## 2. A duplicate NVDA buy on the first evening (Mar 17)
 
 | Created (UTC) | Order | Railway |

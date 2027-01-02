@@ -32,3 +32,6 @@ results/
 
 # Private exports of broker + production records (never commit)
 data/private/
+
+# Personal notes
+docs/interview-prep/
